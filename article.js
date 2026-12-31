@@ -1,5 +1,5 @@
 // 文章弹层：与行旅图志、时间轴两套视图共用的文章打开/关闭与永久链接逻辑。
-// 两套视图通过 subscribe() 接收 onOpen / onClose 通知，各自同步高亮与定位。
+// 视图在 onBeforeClose 解除背景禁用，onClose 只需处理焦点兜底。
 
 export function parseArticleHash(hash) {
   var match = String(hash || '').match(/^#\/(china|church)\/(\d{3,4}-[a-z0-9]+(?:-[a-z0-9]+)*)$/);
@@ -115,7 +115,8 @@ export function createArticleController(options) {
   function restoreFocus() {
     var target = returnFocus;
     returnFocus = null;
-    if (!target || typeof target.focus !== 'function' || !target.isConnected) return;
+    if (!target?.isConnected || typeof target.focus !== 'function') return;
+    if (target.closest('[hidden], [inert]') || target.checkVisibility?.({ visibilityProperty: true }) === false) return;
     try { target.focus({ preventScroll: true }); } catch (error) { target.focus(); }
   }
 
@@ -127,6 +128,7 @@ export function createArticleController(options) {
     }
     articleEl.hidden = true;
     document.body.classList.remove('article-open');
+    listeners.forEach(function (listener) { listener.onBeforeClose?.(); });
     restoreFocus();
     notifyClose();
   }

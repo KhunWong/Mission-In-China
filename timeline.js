@@ -7,10 +7,10 @@ import { loadSite } from './site.js';
   var eventsLayer = document.getElementById('events');
   var ticksLayer = document.getElementById('ticks');
   var controller;
-  var data, start, end, px, initialYear;
+  var data, start, end, px, offset = 160, initialYear;
 
   function yearToX(year) {
-    return (year - start) * px;
+    return (year - start) * px + offset;
   }
 
   function escapeHtml(value) {
@@ -47,7 +47,7 @@ import { loadSite } from './site.js';
   function positionEvent(event) {
     highlight(event);
     var year = event ? event.year : initialYear;
-    viewport.scrollTo({ left: yearToX(year), behavior: 'instant' });
+    viewport.scrollTo({ left: yearToX(year) - viewport.clientWidth / 2, behavior: 'instant' });
     updateHeader();
   }
 
@@ -73,7 +73,7 @@ import { loadSite } from './site.js';
 
   function updateHeader() {
     if (document.body.dataset.view !== 'timeline') return;
-    var year = Math.round(start + viewport.scrollLeft / px);
+    var year = Math.round(start + (viewport.scrollLeft + viewport.clientWidth / 2 - offset) / px);
     year = Math.max(start, Math.min(end, year));
     document.getElementById('currentYear').textContent = year;
     document.getElementById('eraName').textContent = eraFor(year);
@@ -85,8 +85,7 @@ import { loadSite } from './site.js';
     end = config.meta.endYear;
     px = config.meta.pixelsPerYear;
     initialYear = config.meta.initialYear;
-    // 两端各留半屏，首尾事件也能居中；scrollLeft 正好是中心年份的相对位移。
-    canvas.style.width = 'calc(100% + ' + yearToX(end) + 'px)';
+    canvas.style.width = (yearToX(end) + 300) + 'px';
     ticksLayer.innerHTML = '';
     eventsLayer.innerHTML = '';
     for (var year = start; year <= end; year += 10) {
@@ -103,7 +102,7 @@ import { loadSite } from './site.js';
 
   document.querySelectorAll('.quick button').forEach(function (button) {
     button.addEventListener('click', function () {
-      viewport.scrollTo({ left: yearToX(Number(button.dataset.year)), behavior: 'smooth' });
+      viewport.scrollTo({ left: yearToX(Number(button.dataset.year)) - viewport.clientWidth / 2, behavior: 'smooth' });
     });
   });
   viewport.addEventListener('scroll', updateHeader);
@@ -125,7 +124,7 @@ import { loadSite } from './site.js';
   loadSite().then(function (site) {
     controller = site.controller;
     initTimeline(site.manifest);
-    controller.views.subscribe('timeline', { onActivate: positionEvent });
+    controller.views.subscribe('timeline', { onActivate: positionEvent, onArticleOpen: positionEvent });
   }).catch(function (error) {
     console.error('时间线清单载入失败：请先运行 npm run build', error);
   });

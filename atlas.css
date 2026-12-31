@@ -350,7 +350,7 @@ body[data-view="atlas"] .legend .atlas-only { display: inline-flex; align-items:
 }
 
 .atlas-act-card.is-swap > *,
-.atlas-caption.is-swap > * {
+#atlasCaption.is-swap > * {
   animation: atlas-swap-in 0.28s ease both;
 }
 
@@ -476,7 +476,7 @@ body[data-view="atlas"] .legend .atlas-only { display: inline-flex; align-items:
 .atlas-chip b { color: var(--red); margin-right: 6px; }
 .atlas-chip span { font-family: 'Source Han Sans SC', Arial, sans-serif; font-size: 11px; color: var(--soft); }
 
-.atlas-caption {
+#atlasCaption {
   position: absolute;
   left: 30px;
   top: 68px;
@@ -496,9 +496,9 @@ body[data-view="atlas"] .legend .atlas-only { display: inline-flex; align-items:
   pointer-events: none;
 }
 
-.atlas-caption[hidden] { display: none; }
-.atlas-caption b { font: 700 16px/1.4 var(--serif); letter-spacing: 0.02em; }
-.atlas-caption i { font-style: normal; font-size: 11.5px; line-height: 1.65; color: var(--soft); }
+#atlasCaption[hidden] { display: none; }
+#atlasCaption b { font: 700 16px/1.4 var(--serif); letter-spacing: 0.02em; }
+#atlasCaption i { font-style: normal; font-size: 11.5px; line-height: 1.65; color: var(--soft); }
 .atlas-cap-act {
   font-size: 10.5px;
   letter-spacing: 0.1em;
@@ -619,7 +619,7 @@ body[data-view="atlas"] .legend .atlas-only { display: inline-flex; align-items:
     font-size: 12.5px;
   }
   /* 窄屏地图只有约四成屏高，下方叙事卡已完整承载幕题与说明，地图上只留标题条与底部注记。 */
-  .atlas-caption { display: none; }
+  #atlasCaption { display: none; }
   .atlas-geonote {
     left: 10px;
     right: 10px;
@@ -648,5 +648,5 @@ body[data-view="atlas"] .legend .atlas-only { display: inline-flex; align-items:
   .atlas-act-btn,
   .atlas-read { transition: none; }
   .atlas-act-card.is-swap > *,
-  .atlas-caption.is-swap > * { animation: none; }
+  #atlasCaption.is-swap > * { animation: none; }
 }

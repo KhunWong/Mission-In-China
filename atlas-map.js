@@ -409,11 +409,6 @@ export function createAtlasMap(container, options = {}) {
     return Math.max(0, Math.min(1, t));
   }
 
-  function size() {
-    const rect = root.getBoundingClientRect();
-    return { width: Math.max(1, rect.width), height: Math.max(1, rect.height) };
-  }
-
   function items() {
     const list = events.slice();
     if (focus?.event && !list.some(item => sameEvent(item, focus.event))) list.push(focus.event);
@@ -440,7 +435,8 @@ export function createAtlasMap(container, options = {}) {
 
   function render() {
     if (!alive) return;
-    const { width, height } = size();
+    const { width, height } = root.getBoundingClientRect();
+    if (width === 0 || height === 0) return;
     const box = cameraViewBox(camera, width / height);
     stage.setAttribute('viewBox', box.viewBox);
     stage.setAttribute('width', String(width));
@@ -547,7 +543,7 @@ export function createAtlasMap(container, options = {}) {
     group.append(text);
     if (caption) {
       const sub = document.createElementNS(SVG_NS, 'text');
-      sub.setAttribute('class', 'atlas-caption');
+      sub.setAttribute('class', 'atlas-marker-caption');
       sub.setAttribute('x', '8');
       sub.setAttribute('y', '18');
       sub.textContent = caption;
@@ -558,7 +554,8 @@ export function createAtlasMap(container, options = {}) {
   function setCamera(next, opts = {}) {
     const to = normalizeCamera(next);
     cancelAnimationFrame(raf);
-    const animate = opts.animate !== false && transitionMs > 0 && !reducedMotion();
+    const duration = opts.duration ?? transitionMs;
+    const animate = opts.animate !== false && transitionMs > 0 && duration > 0 && !reducedMotion();
     if (!animate) {
       camera = to;
       render();
@@ -569,7 +566,6 @@ export function createAtlasMap(container, options = {}) {
     const dLat = to.center[1] - from.center[1];
     const dZoom = to.zoom - from.zoom;
     const started = performance.now();
-    const duration = opts.duration ?? transitionMs;
     const step = now => {
       if (!alive) return;
       const t = Math.min(1, (now - started) / duration);

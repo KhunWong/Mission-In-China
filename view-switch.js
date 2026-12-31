@@ -13,6 +13,7 @@ export function bindViewSwitch(controller) {
     atlas: document.getElementById('atlasView'),
     timeline: document.getElementById('timelineView'),
   };
+  const viewPanels = Object.values(panels).filter(Boolean);
   const listeners = {};
   let state = { view: document.body.dataset.view, selectedEvent: null };
 
@@ -22,7 +23,8 @@ export function bindViewSwitch(controller) {
     for (const button of buttons) {
       const active = button.dataset.view === state.view;
       button.setAttribute('aria-pressed', String(active));
-      panels[button.dataset.view].hidden = !active;
+      const panel = panels[button.dataset.view];
+      if (panel) panel.hidden = !active;
     }
     // 必须先显示，再量取时间轴宽度或地图舞台尺寸。
     listeners[state.view]?.onActivate(state.selectedEvent);
@@ -35,16 +37,20 @@ export function bindViewSwitch(controller) {
   }
 
   controller.subscribe({
-    onOpen() {
-      for (const panel of Object.values(panels)) panel.inert = true;
-      activate({});
-      document.querySelector('.article-close').focus({ preventScroll: true });
+    onOpen(event) {
+      for (const panel of viewPanels) panel.inert = true;
+      // 两个视图和文章共用清单中的事件对象；重读当前事件不打断滚动和分幕动画。
+      if (state.selectedEvent === event) return;
+      state = nextViewState(state, {}, event);
+      listeners[state.view]?.onArticleOpen?.(event);
+    },
+    onBeforeClose() {
+      for (const panel of viewPanels) panel.inert = false;
     },
     onClose() {
-      for (const panel of Object.values(panels)) panel.inert = false;
       listeners[state.view]?.onClose?.();
       if (document.activeElement === document.body || document.activeElement.closest('#article')) {
-        document.querySelector('#viewSwitchSlot [aria-pressed="true"]').focus({ preventScroll: true });
+        document.querySelector('#viewSwitchSlot [aria-pressed="true"]')?.focus({ preventScroll: true });
       }
     },
   });

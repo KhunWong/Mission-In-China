@@ -5,7 +5,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { cameraViewBox, geometryToPath, projectMercator, projectSvg, sliceRoute, traceRoute } from '../atlas-map.js';
+import { cameraViewBox, createAtlasMap, geometryToPath, projectMercator, projectSvg, sliceRoute, traceRoute } from '../atlas-map.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const assetPath = join(root, 'assets/world-110m.json');
@@ -102,6 +102,30 @@ test('through 只揭示到该站及之前路段，延伸段单独成类', () => 
   assert.equal(full.through, 4);
   assert.equal(full.segments.at(-1).kind, 'extension');
   assert.equal(full.segments.at(-1).to.name, '马六甲');
+});
+
+test('马六甲 SVG 延伸副标与窄屏隐藏的地图浮层使用独立样式', t => {
+  function element() {
+    return {
+      children: [],
+      setAttribute(name, value) { this[name] = value; },
+      append(...nodes) { this.children.push(...nodes); },
+      replaceChildren() { this.children = []; },
+      getBoundingClientRect() { return { width: 390, height: 354 }; },
+    };
+  }
+  const container = element();
+  globalThis.document = { createElement: element, createElementNS: element, getElementById: () => ({}) };
+  t.after(() => { delete globalThis.document; });
+  const map = createAtlasMap(container, { autoload: false });
+  const geo = JSON.parse(readFileSync(join(root, 'content/church/1807-morrison-canton/geo.json'), 'utf8'));
+  map.setEvents([{ geo }]);
+  const overlay = container.children[0].children.find(node => node.class === 'atlas-map-overlay');
+  const marker = overlay.children.find(node => node.class === 'atlas-marker extension');
+  const caption = marker.children.find(node => node.textContent === '后续延伸：1823 年印经');
+  assert.equal(caption.class, 'atlas-marker-caption');
+  assert.match(readFileSync(join(root, 'atlas-map.css'), 'utf8'), /\.atlas-marker-caption\b/);
+  assert.doesNotMatch(readFileSync(join(root, 'atlas.css'), 'utf8'), /\.atlas-marker-caption\b/);
 });
 
 test('跨洋航线在反经线断开，大西洋段不绕到亚洲', () => {

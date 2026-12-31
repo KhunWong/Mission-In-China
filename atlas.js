@@ -274,7 +274,7 @@ function updateActPanel(event, index, options) {
     actCard.innerHTML = deco +
       '<h4>' + escapeHtml(act.title) + '</h4>' +
       '<p>' + escapeHtml(act.caption || '') + '</p>';
-    if (!opts.sync) replaySwap(actCard);
+    replaySwap(actCard);
   }
   var pos = card.querySelector('[data-act-pos]');
   if (pos) pos.textContent = '第 ' + (index + 1) + ' / ' + acts.length + ' 幕';
@@ -341,7 +341,7 @@ function setAct(event, index, options) {
     focusedKey = key;
   }
   var act = acts[clamped];
-  var animate = !opts.initial && !opts.sync;
+  var animate = !opts.initial;
   atlas.setRouteThrough(act.through, { animate: animate && !opts.resetRoute });
   var camera = fitActCamera(act, geo);
   if (camera) {
@@ -354,8 +354,7 @@ function setAct(event, index, options) {
   renderCaption(event, act, clamped);
   if (animate) replaySwap(captionEl);
   updateActPanel(event, clamped, {
-    sync: opts.sync,
-    announce: opts.announce !== false && animate,
+    announce: animate,
     resetLive: opts.resetRoute,
   });
 }
@@ -374,15 +373,13 @@ function selectEvent(event, options) {
     actState = selectActEvent(actState, key, geo.acts.length, opts.act);
     setAct(event, actState.index, {
       initial: opts.initial,
-      sync: opts.sync,
-      announce: opts.announce,
-      resetRoute: switched || opts.initial || opts.sync,
+      resetRoute: switched || opts.initial,
     });
     return;
   }
   actState = selectActEvent(actState, key, 0);
   var customZoom = Boolean(geo && geo.mode === 'point' && !geo.camera);
-  var animate = !opts.initial && !opts.sync;
+  var animate = !opts.initial;
   atlas.focusEvent(event, { animate: animate, keepCamera: customZoom });
   focusedKey = key;
   if (customZoom) {
@@ -391,26 +388,6 @@ function selectEvent(event, options) {
   renderChip(event, null, 0);
   renderCaption(event, null, 0);
   if (animate) replaySwap(captionEl);
-}
-
-// 文章弹层关闭后重新对齐背景视图：保持当前选中事件与分幕进度，不滚动、不重播动效。
-function syncSelected() {
-  if (!selected || !atlas) return;
-  var geo = selected.geo;
-  var key = eventKey(selected);
-  if (geo && geo.mode === 'route' && geo.acts && geo.acts.length) {
-    actState = selectActEvent(actState, key, geo.acts.length, null);
-    setAct(selected, actState.index, { sync: true, announce: false, resetRoute: false });
-    return;
-  }
-  var customZoom = Boolean(geo && geo.mode === 'point' && !geo.camera);
-  atlas.focusEvent(selected, { animate: false, keepCamera: customZoom });
-  focusedKey = key;
-  if (customZoom) {
-    atlas.setCamera({ center: geo.coord, zoom: 4 }, { animate: false });
-  }
-  renderChip(selected, null, 0);
-  renderCaption(selected, null, 0);
 }
 
 function restoreAtlasFocus() {
@@ -566,10 +543,10 @@ function initAtlas(manifest, articleController) {
       atlas.resize();
       selectEvent(event || initial, { initial: true, scroll: true });
     },
-    onClose: function () {
-      syncSelected();
-      restoreAtlasFocus();
+    onArticleOpen: function (event) {
+      selectEvent(event, { scroll: true });
     },
+    onClose: restoreAtlasFocus,
   });
 }
 
