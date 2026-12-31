@@ -5,18 +5,57 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>福音入华｜新教在中国大陆的历史</title>
   <link rel="stylesheet" href="timeline.css">
+  <link rel="stylesheet" href="atlas.css">
 </head>
-<body>
+<body data-view="atlas">
   <header class="topbar">
     <div class="brand"><h1>福音入华</h1><span>新教在中国大陆的历史长卷</span></div>
     <div class="current"><b id="eraName">清朝</b><span>约 <strong id="currentYear">1807</strong> 年</span></div>
-    <div class="legend"><span><i class="china-dot"></i>中国历史</span><span><i class="gospel-dot"></i>新教历史</span></div>
+    <!-- 顶部视图切换按钮由后续整合票注入此容器 -->
+    <div class="view-switch-slot" id="viewSwitchSlot"></div>
+    <div class="legend">
+      <span><i class="china-dot"></i>中国历史</span>
+      <span><i class="gospel-dot"></i>新教历史</span>
+      <span class="atlas-only"><i class="christian-dot"></i>基督教在华</span>
+    </div>
   </header>
-  <nav class="quick"><span>快速定位：</span><button data-year="700">唐朝</button><button data-year="1650">清朝</button><button data-year="1912">民国</button><button data-year="1950">新中国</button></nav>
-  <main id="viewport" tabindex="0"><div id="canvas">
-    <div class="map map-qing"><label>清朝</label></div><div class="map map-republic"><label>中华民国</label></div><div class="map map-prc"><label>中华人民共和国</label></div>
-    <div id="grid"></div><div id="axis"></div><div id="ticks"></div><div id="events"></div>
-  </div></main>
+
+  <main id="atlasView" aria-label="行旅叙事图志">
+    <section class="atlas-stream" id="atlasStream" aria-label="事件叙事流">
+      <div class="atlas-intro">
+        <p class="atlas-kicker">行旅叙事图志</p>
+        <h2>沿时间走路，<em>让地图跟着读</em></h2>
+        <p class="atlas-lede">二十三条事件，按 618—2025 排列。点选左侧任一条，右侧地图随之聚焦；未注明城市的事件只作全国性提示，不标注具体地点。</p>
+      </div>
+      <ol class="atlas-list" id="atlasList"></ol>
+      <footer class="atlas-colophon">
+        <p>底图：Natural Earth 1:110m 陆地矢量（公有领域）。历史坐标为近似示意，跨洋连线不代表实际航线；美国仅示意中转国家，不指具体港口；1823 年马六甲印经为后续延伸节点；未注明具体城市的事件仅作全国性提示，不在地图上标注地点。</p>
+      </footer>
+    </section>
+
+    <section class="atlas-mappane" aria-label="行旅地图">
+      <div class="atlas-stage-host" id="atlasStage"></div>
+      <div class="atlas-mapframe" aria-hidden="true"></div>
+      <div class="atlas-chip" id="atlasChip"></div>
+      <div class="atlas-caption" id="atlasCaption" hidden></div>
+      <p class="atlas-geonote" id="atlasGeoNote" hidden></p>
+      <div class="atlas-north" aria-hidden="true"><span>北</span><svg viewBox="0 0 40 70" focusable="false"><path d="M20 2 L32 44 L20 36 L8 44 Z"></path></svg></div>
+      <div class="atlas-maplegend" aria-hidden="true">
+        <span><i class="atlas-key atlas-key-stop"></i>城市落点</span>
+        <span><i class="atlas-key atlas-key-route"></i>行程路线</span>
+        <span><i class="atlas-key atlas-key-ext"></i>后续延伸</span>
+      </div>
+    </section>
+  </main>
+
+  <div id="timelineView" hidden>
+    <nav class="quick"><span>快速定位：</span><button data-year="700">唐朝</button><button data-year="1650">清朝</button><button data-year="1912">民国</button><button data-year="1950">新中国</button></nav>
+    <main id="viewport" tabindex="0"><div id="canvas">
+      <div class="map map-qing"><label>清朝</label></div><div class="map map-republic"><label>中华民国</label></div><div class="map map-prc"><label>中华人民共和国</label></div>
+      <div id="grid"></div><div id="axis"></div><div id="ticks"></div><div id="events"></div>
+    </div></main>
+  </div>
+
   <div id="article" class="article-modal" hidden>
     <div class="article-backdrop" data-close-article></div>
     <div class="article-panel" role="dialog" aria-modal="true" aria-labelledby="articleTitle">
@@ -28,6 +67,7 @@
       <div id="articleBody" class="article-body"></div>
     </div>
   </div>
-  <script src="timeline.js"></script>
+  <script type="module" src="atlas.js"></script>
+  <script type="module" src="timeline.js"></script>
 </body>
 </html>
