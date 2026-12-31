@@ -12,3 +12,64 @@
 @media(max-height:650px){.event.top{bottom:calc(50% + 18px + var(--lane)*68px)}.event.bottom{top:calc(50% + 46px + var(--lane)*68px)}.top .stem{height:calc(18px + var(--lane)*70px)}.bottom .stem{height:calc(46px + var(--lane)*70px)}.card{padding:8px 10px}.summary{display:none}}
 
 @media(max-width:900px){#canvas{min-width:1500px}.map{transform:scale(.8);transform-origin:top left}.topbar{height:68px}.quick{height:38px}#viewport{height:calc(100vh - 106px)}}
+
+/* 两端各留半屏，对齐时间轴的中心年份。 */
+#ticks, #events { position: absolute; inset: 0 0 0 50vw; }
+.event.active { z-index: 7; }
+.event:hover, .event:focus-within { z-index: 8; }
+
+.view-switch-slot {
+  display: flex;
+  flex: none;
+  padding: 2px;
+  border: 1px solid #bcb5a5;
+  border-radius: 4px;
+  background: var(--paper-light);
+}
+.view-switch-slot button {
+  border: 0;
+  border-radius: 2px;
+  padding: 8px 14px;
+  background: transparent;
+  color: var(--ink);
+  font: 600 14px/1.3 'Noto Serif SC', serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.view-switch-slot button:hover { background: var(--paper); }
+.view-switch-slot button[aria-pressed="true"] { background: var(--green); color: white; }
+.view-switch-slot button:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+
+/* 阅读时保留顶栏，正文与遮罩覆盖其余区域。 */
+body.article-open .topbar { z-index: 31; }
+.article-modal { padding-top: 90px; }
+.article-panel { max-height: 100%; overflow-wrap: anywhere; }
+
+@media (max-width: 1020px) {
+  .brand span { display: none; }
+  .topbar { gap: 18px; padding: 0 18px; }
+}
+@media (max-width: 760px) {
+  .view-switch-slot { margin-left: auto; }
+  .view-switch-slot button { padding: 9px 10px; font-size: 13px; }
+  .article-modal { padding-top: 76px; }
+}
+@media (max-width: 560px) {
+  body[data-view="timeline"] .topbar {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-content: center;
+    gap: 2px 8px;
+    padding: 0 16px;
+  }
+  .view-switch-slot { grid-column: 2; grid-row: 1 / 3; }
+  .brand h1 { font-size: 22px; }
+  .current { gap: 6px; font-size: 11px; white-space: nowrap; }
+  .current b { font-size: 13px; }
+  .quick { padding: 0 12px; gap: 6px; white-space: nowrap; }
+  .quick button { padding-inline: 9px; }
+}
+@media (max-width: 360px) {
+  body[data-view="timeline"] .topbar { padding-inline: 8px; }
+  .view-switch-slot button { padding-inline: 5px; }
+}
