@@ -80,6 +80,7 @@ export function createArticleController(options) {
   var articleBody = document.getElementById('articleBody');
   var articleGeneration = 0;
   var currentEvent = null;
+  var returnFocus = null;
   var bound = false;
 
   function findEvent(collection, slug) {
@@ -104,22 +105,46 @@ export function createArticleController(options) {
     articleBody.innerHTML = '<p>' + escapeHtml(event.description) + '</p>';
   }
 
+  function focusDialog() {
+    var closeButton = articleEl.querySelector('.article-close');
+    if (closeButton && typeof closeButton.focus === 'function') {
+      try { closeButton.focus({ preventScroll: true }); } catch (error) { closeButton.focus(); }
+    }
+  }
+
+  function restoreFocus() {
+    var target = returnFocus;
+    returnFocus = null;
+    if (!target || typeof target.focus !== 'function' || !target.isConnected) return;
+    try { target.focus({ preventScroll: true }); } catch (error) { target.focus(); }
+  }
+
   function hideArticle() {
     articleGeneration += 1;
     currentEvent = null;
+    if (document.activeElement && articleEl.contains(document.activeElement) && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
     articleEl.hidden = true;
     document.body.classList.remove('article-open');
+    restoreFocus();
     notifyClose();
   }
 
   function openArticle(event) {
     if (currentEvent === event && !articleEl.hidden) return;
+    var wasHidden = articleEl.hidden;
+    if (wasHidden) {
+      var active = document.activeElement;
+      returnFocus = active && active !== document.body ? active : null;
+    }
     var requestId = ++articleGeneration;
     currentEvent = event;
     articleEl.hidden = false;
     document.body.classList.add('article-open');
     articleMeta.textContent = event.category + ' · ' + event.year;
     articleTitle.textContent = event.title;
+    if (wasHidden) focusDialog();
     notifyOpen(event);
     if (!event.hasBody) {
       showDescription(event);

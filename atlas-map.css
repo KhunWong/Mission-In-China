@@ -84,7 +84,7 @@
 .atlas-marker.extension polygon {
   fill: var(--gold, #b28a4f);
   stroke: var(--paper-light, #f8f4ea);
-  stroke-width: 1;
+  stroke-width: 1.5;
 }
 .atlas-marker.is-dim { opacity: 0.4; }
 .atlas-label,
@@ -97,6 +97,7 @@
 }
 .atlas-marker.extension .atlas-label,
 .atlas-caption { fill: var(--gold, #b28a4f); }
+.atlas-marker.extension .atlas-label { font-weight: 700; }
 .atlas-caption { font-size: 11px; }
 .atlas-note {
   position: absolute;

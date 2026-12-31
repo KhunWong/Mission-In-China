@@ -396,6 +396,18 @@ export function createAtlasMap(container, options = {}) {
   let alive = true;
   let loadGen = 0;
   let raf = 0;
+  let revealAnim = null;
+
+  function cancelReveal() {
+    if (revealAnim && revealAnim.raf) cancelAnimationFrame(revealAnim.raf);
+    revealAnim = null;
+  }
+
+  function revealProgress() {
+    if (!revealAnim) return 1;
+    const t = (performance.now() - revealAnim.started) / revealAnim.duration;
+    return Math.max(0, Math.min(1, t));
+  }
 
   function size() {
     const rect = root.getBoundingClientRect();
@@ -458,25 +470,50 @@ export function createAtlasMap(container, options = {}) {
     } else if (geo.mode === 'route') {
       const clipThisRoute = !focus || sameEvent(item, focus.event);
       const revealed = sliceRoute(geo.waypoints, clipThisRoute ? through : null);
-      for (const part of traceRoute(revealed.waypoints)) {
-        const line = document.createElementNS(SVG_NS, 'polyline');
-        line.setAttribute('class', ['atlas-route', part.kind, tone, dim].filter(Boolean).join(' '));
-        line.setAttribute('points', part.line.map(coord => screen(coord[0], coord[1]).map(fmt).join(',')).join(' '));
-        overlay.append(line);
+      const animating = clipThisRoute && revealAnim;
+      const progress = animating ? revealProgress() : 1;
+      const animFrom = animating ? revealAnim.fromThrough : null;
+      const animTo = animating ? revealAnim.toThrough : null;
+      const newCount = animating ? Math.max(1, animTo - animFrom) : 1;
+      const fractionAt = index => {
+        if (!animating) return 1;
+        if (index <= animFrom) return 1;
+        if (index > animTo) return 0;
+        return Math.max(0, Math.min(1, progress * newCount - (index - animFrom - 1)));
+      };
+      for (let i = 1; i < revealed.waypoints.length; i++) {
+        const fraction = fractionAt(i);
+        if (fraction <= 0) continue;
+        const from = revealed.waypoints[i - 1];
+        const to = revealed.waypoints[i];
+        const kind = segmentKind(from, to);
+        const parts = traceRoute([from, to]).map(part => part.line.map(coord => screen(coord[0], coord[1])));
+        const clipped = fraction >= 1 ? parts : clipPolylineParts(parts, fraction);
+        for (const line of clipped) {
+          if (line.length < 2) continue;
+          const polyline = document.createElementNS(SVG_NS, 'polyline');
+          polyline.setAttribute('class', ['atlas-route', kind, tone, dim].filter(Boolean).join(' '));
+          polyline.setAttribute('points', line.map(point => point.map(fmt).join(',')).join(' '));
+          overlay.append(polyline);
+        }
       }
-      for (const waypoint of revealed.waypoints) {
-        drawMarker(screen, waypoint.coord, waypoint.name, waypoint.kind || 'stop', tone, dim, waypoint.kind === 'extension' ? waypoint.caption : '');
+      for (let i = 0; i < revealed.waypoints.length; i++) {
+        const waypoint = revealed.waypoints[i];
+        const appear = animating ? fractionAt(i) : 1;
+        if (appear <= 0) continue;
+        drawMarker(screen, waypoint.coord, waypoint.name, waypoint.kind || 'stop', tone, dim, waypoint.kind === 'extension' ? waypoint.caption : '', appear);
       }
     }
   }
 
-  function drawMarker(screen, coord, label, kind, tone, dim, caption = '') {
+  function drawMarker(screen, coord, label, kind, tone, dim, caption = '', appear = 1) {
     if (!Array.isArray(coord)) return;
     const [x, y] = screen(coord[0], coord[1]);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     const group = document.createElementNS(SVG_NS, 'g');
     group.setAttribute('class', ['atlas-marker', kind, tone, dim].filter(Boolean).join(' '));
     group.setAttribute('transform', `translate(${fmt(x)} ${fmt(y)})`);
+    if (appear < 1) group.setAttribute('opacity', fmt(Math.max(0, appear)));
     if (kind === 'extension') {
       const diamond = document.createElementNS(SVG_NS, 'polygon');
       diamond.setAttribute('points', '0,-6 5.5,0 0,6 -5.5,0');
@@ -547,30 +584,55 @@ export function createAtlasMap(container, options = {}) {
     raf = requestAnimationFrame(step);
   }
 
-  function focusChinaOverview(noteText) {
+  function focusChinaOverview(noteText, opts = {}) {
+    cancelReveal();
     focus = null;
     through = null;
     note = noteText == null ? CHINA_NOTE : String(noteText);
     drawShapes();
-    setCamera(CHINA_OVERVIEW);
+    setCamera(CHINA_OVERVIEW, { animate: opts.animate });
   }
 
-  function focusEvent(event) {
+  function focusEvent(event, opts = {}) {
     const geo = geoOf(event);
     if (!geo) {
-      focusChinaOverview();
+      focusChinaOverview(undefined, opts);
       return;
     }
+    cancelReveal();
     focus = { event, geo };
     through = null;
     note = '';
     drawShapes();
-    setCamera(fitCamera(geo));
+    if (!opts.keepCamera) setCamera(fitCamera(geo), { animate: opts.animate });
   }
 
-  function setRouteThrough(index) {
-    through = index;
+  function setRouteThrough(index, opts = {}) {
+    const from = through == null ? null : Math.floor(Number(through));
+    const raw = Number(index);
+    const next = index == null || !Number.isFinite(raw) ? null : Math.floor(raw);
+    cancelReveal();
+    through = next;
+    const shouldAnimate = opts.animate !== false && !reducedMotion() &&
+      from != null && next != null && next > from;
+    if (!shouldAnimate) {
+      render();
+      return;
+    }
+    const duration = opts.duration ?? 560;
+    revealAnim = { fromThrough: from, toThrough: next, started: performance.now(), duration, raf: 0 };
+    const tick = now => {
+      if (!alive || !revealAnim) return;
+      if (now - revealAnim.started >= revealAnim.duration) {
+        revealAnim = null;
+        render();
+        return;
+      }
+      render();
+      revealAnim.raf = requestAnimationFrame(tick);
+    };
     render();
+    revealAnim.raf = requestAnimationFrame(tick);
   }
 
   function setEvents(list) {
@@ -603,6 +665,7 @@ export function createAtlasMap(container, options = {}) {
   function destroy() {
     alive = false;
     cancelAnimationFrame(raf);
+    cancelReveal();
     observer.disconnect();
     root.remove();
   }
@@ -613,6 +676,56 @@ export function createAtlasMap(container, options = {}) {
   if (options.autoload !== false) loadBaseMap(baseUrl).catch(error => console.error(error));
 
   return { loadBaseMap, setEvents, focusEvent, focusChinaOverview, setRouteThrough, setCamera, resize, destroy };
+}
+
+function polylineLength(points) {
+  let total = 0;
+  for (let i = 1; i < points.length; i++) {
+    total += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+  }
+  return total;
+}
+
+function cutPolyline(points, fraction) {
+  if (points.length < 2 || fraction >= 1) return points;
+  if (fraction <= 0) return [];
+  const total = polylineLength(points);
+  const target = total * fraction;
+  const out = [points[0]];
+  let walked = 0;
+  for (let i = 1; i < points.length; i++) {
+    const segment = Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+    if (walked + segment >= target) {
+      const t = segment === 0 ? 0 : (target - walked) / segment;
+      out.push([
+        points[i - 1][0] + (points[i][0] - points[i - 1][0]) * t,
+        points[i - 1][1] + (points[i][1] - points[i - 1][1]) * t,
+      ]);
+      break;
+    }
+    out.push(points[i]);
+    walked += segment;
+  }
+  return out;
+}
+
+function clipPolylineParts(parts, fraction) {
+  if (fraction >= 1) return parts;
+  if (fraction <= 0) return [];
+  const lengths = parts.map(polylineLength);
+  let remaining = lengths.reduce((sum, value) => sum + value, 0) * fraction;
+  const out = [];
+  for (let i = 0; i < parts.length; i++) {
+    if (remaining <= 0) break;
+    if (remaining >= lengths[i]) {
+      out.push(parts[i]);
+      remaining -= lengths[i];
+    } else {
+      out.push(cutPolyline(parts[i], lengths[i] > 0 ? remaining / lengths[i] : 0));
+      remaining = 0;
+    }
+  }
+  return out.filter(item => item.length >= 2);
 }
 
 function wrapDelta(delta) {

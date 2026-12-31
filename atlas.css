@@ -332,6 +332,29 @@ body[data-view="atlas"] .legend .atlas-only { display: inline-flex; align-items:
 
 .atlas-act-card { min-height: 72px; }
 
+.atlas-act-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+@keyframes atlas-swap-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+.atlas-act-card.is-swap > *,
+.atlas-caption.is-swap > * {
+  animation: atlas-swap-in 0.28s ease both;
+}
+
 .atlas-act-card h4 {
   margin: 2px 0 4px;
   font: 700 16px/1.4 var(--serif);
@@ -559,6 +582,7 @@ body[data-view="atlas"] .legend .atlas-only { display: inline-flex; align-items:
   height: 7px;
   background: var(--gold);
   transform: rotate(45deg);
+  box-shadow: 0 0 0 1px rgba(178, 138, 79, 0.55);
 }
 
 /* 地图自带注记条与图例/罗盘在底部的呼吸空间 */
@@ -620,5 +644,10 @@ body[data-view="atlas"] .legend .atlas-only { display: inline-flex; align-items:
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .atlas-chapter { transition: none; }
+  .atlas-chapter,
+  .atlas-act-dot,
+  .atlas-act-btn,
+  .atlas-read { transition: none; }
+  .atlas-act-card.is-swap > *,
+  .atlas-caption.is-swap > * { animation: none; }
 }

@@ -4,26 +4,89 @@ import { createAtlasMap, CHINA_NOTE, normalizeCamera, projectSvg } from './atlas
 import { escapeHtml } from './article.js';
 import { loadSite } from './site.js';
 
-var stream = document.getElementById('atlasStream');
-var listEl = document.getElementById('atlasList');
-var stageEl = document.getElementById('atlasStage');
-var chipEl = document.getElementById('atlasChip');
-var captionEl = document.getElementById('atlasCaption');
-var geoNoteEl = document.getElementById('atlasGeoNote');
+var hasDocument = typeof document !== 'undefined';
+var stream = hasDocument ? document.getElementById('atlasStream') : null;
+var listEl = hasDocument ? document.getElementById('atlasList') : null;
+var stageEl = hasDocument ? document.getElementById('atlasStage') : null;
+var chipEl = hasDocument ? document.getElementById('atlasChip') : null;
+var captionEl = hasDocument ? document.getElementById('atlasCaption') : null;
+var geoNoteEl = hasDocument ? document.getElementById('atlasGeoNote') : null;
 
 var events = [];
 var cards = new Map();
 var selected = null;
-var actIndexByEvent = new Map();
+var actState = createActState();
+var focusedKey = null;
 var atlas = null;
 var controller = null;
 
-function toneOf(event) {
-  return event.collection === 'china' ? 'china' : 'church';
+// ---------- 纯状态逻辑（可在 node 测试中直接导入） ----------
+
+export function eventKey(event) {
+  return event ? event.collection + '/' + event.slug : '';
 }
 
-function eventKey(event) {
-  return event.collection + '/' + event.slug;
+export function createActState() {
+  return { key: null, index: 0 };
+}
+
+export function clampActIndex(index, count) {
+  var total = Math.floor(Number(count));
+  if (!Number.isFinite(total) || total <= 0) return 0;
+  var value = Math.floor(Number(index));
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(total - 1, value));
+}
+
+// 选中事件时决定幕索引：切换到另一事件一律从第 1 幕（或显式 requested）开始；
+// 同一事件（如打开/关闭文章弹层返回）保留当前幕进度，绝不丢失。
+export function selectActEvent(state, key, count, requested) {
+  var current = state || createActState();
+  var total = Math.floor(Number(count));
+  if (!Number.isFinite(total) || total <= 0) return { key: key, index: 0 };
+  if (current.key !== key) {
+    return { key: key, index: clampActIndex(requested == null ? 0 : requested, total) };
+  }
+  if (requested != null) {
+    return { key: key, index: clampActIndex(requested, total) };
+  }
+  return { key: key, index: clampActIndex(current.index, total) };
+}
+
+export function setActEventIndex(state, key, index, count) {
+  var current = state || createActState();
+  return { key: key != null ? key : current.key, index: clampActIndex(index, count) };
+}
+
+export function stepActEvent(state, delta, count) {
+  var current = state || createActState();
+  var total = Math.floor(Number(count));
+  if (!Number.isFinite(total) || total <= 0) return { key: current.key, index: 0 };
+  var base = clampActIndex(current.index, total);
+  var step = Number(delta);
+  if (!Number.isFinite(step)) step = 0;
+  return { key: current.key, index: clampActIndex(base + Math.trunc(step), total) };
+}
+
+function prefersReducedMotion() {
+  try {
+    return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch (error) {
+    return false;
+  }
+}
+
+function replaySwap(el) {
+  if (!el || prefersReducedMotion()) return;
+  el.classList.remove('is-swap');
+  void el.offsetWidth;
+  el.classList.add('is-swap');
+}
+
+// ---------- 渲染辅助 ----------
+
+function toneOf(event) {
+  return event.collection === 'china' ? 'china' : 'church';
 }
 
 function scaleLabel(event) {
@@ -64,16 +127,19 @@ function actsMarkup(event) {
   var acts = event.geo && event.geo.acts;
   if (!acts || !acts.length) return '';
   return '<div class="atlas-acts" data-acts>' +
-    '<div class="atlas-act-dots" role="group" aria-label="分幕步进">' +
+    '<div class="atlas-act-dots" role="group" aria-label="分幕步进，可用左右方向键切换，Home 第一幕，End 最后一幕">' +
     acts.map(function (act, index) {
-      return '<button class="atlas-act-dot" type="button" data-act="' + index + '" aria-pressed="' + (index === 0 ? 'true' : 'false') + '"><i>' + (index + 1) + '</i><span>' + escapeHtml(act.title) + '</span></button>';
+      var current = index === 0;
+      return '<button class="atlas-act-dot' + (current ? ' on' : '') + '" type="button" data-act="' + index + '" aria-pressed="' + (current ? 'true' : 'false') + '"' +
+        (current ? ' aria-current="step"' : '') + '><i>' + (index + 1) + '</i><span>' + escapeHtml(act.title) + '</span></button>';
     }).join('') +
     '</div>' +
-    '<div class="atlas-act-card" aria-live="polite"></div>' +
-    '<div class="atlas-act-nav">' +
-    '<button class="atlas-act-btn" type="button" data-act-prev>‹ 上一幕</button>' +
+    '<div class="atlas-act-card" data-act-card></div>' +
+    '<p class="atlas-act-live" data-act-live role="status" aria-live="polite" aria-atomic="true"></p>' +
+    '<div class="atlas-act-nav" role="group" aria-label="前后切换分幕">' +
+    '<button class="atlas-act-btn" type="button" data-act-prev aria-label="上一幕">‹ 上一幕</button>' +
     '<span class="atlas-act-pos" data-act-pos></span>' +
-    '<button class="atlas-act-btn solid" type="button" data-act-next>下一幕 ›</button>' +
+    '<button class="atlas-act-btn solid" type="button" data-act-next aria-label="下一幕">下一幕 ›</button>' +
     '</div>' +
     '</div>';
 }
@@ -124,8 +190,8 @@ function scrollCardTo(event, behavior) {
 }
 
 function renderChip(event, act, index) {
-  if (!event) {
-    chipEl.innerHTML = '';
+  if (!event || !chipEl) {
+    if (chipEl) chipEl.innerHTML = '';
     return;
   }
   if (act) {
@@ -138,6 +204,7 @@ function renderChip(event, act, index) {
 }
 
 function renderCaption(event, act, index) {
+  if (!captionEl) return;
   if (!event) {
     captionEl.hidden = true;
     if (geoNoteEl) geoNoteEl.hidden = true;
@@ -182,7 +249,8 @@ function renderCaption(event, act, index) {
   }
 }
 
-function updateActPanel(event, index) {
+function updateActPanel(event, index, options) {
+  var opts = options || {};
   var card = cardEl(event);
   if (!card) return;
   var acts = event.geo && event.geo.acts;
@@ -193,6 +261,8 @@ function updateActPanel(event, index) {
     var on = i === index;
     dot.classList.toggle('on', on);
     dot.setAttribute('aria-pressed', on ? 'true' : 'false');
+    if (on) dot.setAttribute('aria-current', 'step');
+    else dot.removeAttribute('aria-current');
   });
   var actCard = card.querySelector('.atlas-act-card');
   if (actCard) {
@@ -204,6 +274,7 @@ function updateActPanel(event, index) {
     actCard.innerHTML = deco +
       '<h4>' + escapeHtml(act.title) + '</h4>' +
       '<p>' + escapeHtml(act.caption || '') + '</p>';
+    if (!opts.sync) replaySwap(actCard);
   }
   var pos = card.querySelector('[data-act-pos]');
   if (pos) pos.textContent = '第 ' + (index + 1) + ' / ' + acts.length + ' 幕';
@@ -211,6 +282,15 @@ function updateActPanel(event, index) {
   var next = card.querySelector('[data-act-next]');
   if (prev) prev.disabled = index === 0;
   if (next) next.disabled = index === acts.length - 1;
+  var live = card.querySelector('[data-act-live]');
+  if (live) {
+    if (opts.announce) {
+      live.textContent = '第 ' + (index + 1) + ' / ' + acts.length + ' 幕：' + act.title +
+        (act.caption ? '。' + act.caption : '');
+    } else if (opts.resetLive) {
+      live.textContent = '';
+    }
+  }
 }
 
 // 以 act.camera 为基准；若该镜头会把本幕涉及的一对站点挤出画面（例如过紧的 zoom），
@@ -225,7 +305,7 @@ function fitActCamera(act, geo) {
   var previous = through > 0 ? geo.waypoints[through - 1] : null;
   if (previous && Array.isArray(previous.coord)) points.push(previous.coord);
   if (!points.length) return base;
-  var rect = stageEl.getBoundingClientRect();
+  var rect = stageEl ? stageEl.getBoundingClientRect() : { width: 1, height: 1 };
   var aspect = rect.height > 0 ? rect.width / rect.height : 1;
   var center = projectSvg(base.center[0], base.center[1]);
   var maxDx = 0;
@@ -249,44 +329,123 @@ function fitActCamera(act, geo) {
 }
 
 function setAct(event, index, options) {
+  if (!event || !event.geo || !event.geo.acts || !event.geo.acts.length || !atlas) return;
   var geo = event.geo;
   var acts = geo.acts;
-  var clamped = Math.max(0, Math.min(acts.length - 1, index));
+  var opts = options || {};
+  var key = eventKey(event);
+  var clamped = clampActIndex(index, acts.length);
+  actState = setActEventIndex(actState, key, clamped, acts.length);
+  if (focusedKey !== key) {
+    atlas.focusEvent(event, { keepCamera: true, animate: false });
+    focusedKey = key;
+  }
   var act = acts[clamped];
-  actIndexByEvent.set(eventKey(event), clamped);
-  atlas.focusEvent(event);
-  atlas.setRouteThrough(act.through);
+  var animate = !opts.initial && !opts.sync;
+  atlas.setRouteThrough(act.through, { animate: animate && !opts.resetRoute });
   var camera = fitActCamera(act, geo);
   if (camera) {
     atlas.setCamera(camera, {
-      animate: !options.initial,
-      duration: options.initial ? 0 : 620,
+      animate: animate,
+      duration: opts.initial ? 0 : 620,
     });
   }
   renderChip(event, act, clamped);
   renderCaption(event, act, clamped);
-  updateActPanel(event, clamped);
+  if (animate) replaySwap(captionEl);
+  updateActPanel(event, clamped, {
+    sync: opts.sync,
+    announce: opts.announce !== false && animate,
+    resetLive: opts.resetRoute,
+  });
 }
 
 function selectEvent(event, options) {
   if (!event || !atlas) return;
   var opts = options || {};
+  var key = eventKey(event);
+  var switched = !selected || eventKey(selected) !== key;
   selected = event;
   updateActiveCards();
   if (opts.scroll) scrollCardTo(event, opts.initial ? 'auto' : 'smooth');
   var geo = event.geo;
   if (geo && geo.mode === 'route' && geo.acts && geo.acts.length) {
-    var requested = opts.act != null ? opts.act : (actIndexByEvent.get(eventKey(event)) || 0);
-    setAct(event, requested, opts);
+    actState = selectActEvent(actState, key, geo.acts.length, opts.act);
+    setAct(event, actState.index, {
+      initial: opts.initial,
+      sync: opts.sync,
+      announce: opts.announce,
+      resetRoute: switched || opts.initial || opts.sync,
+    });
     return;
   }
-  atlas.focusEvent(event);
-  // 城市点保持 act.camera 缺省时的聚焦；单纯城市落点用略宽的东亚视野，避免放大到只有陆地底色。
-  if (geo && geo.mode === 'point' && !geo.camera) {
-    atlas.setCamera({ center: geo.coord, zoom: 4 }, { animate: !opts.initial, duration: 520 });
+  actState = selectActEvent(actState, key, 0);
+  var customZoom = Boolean(geo && geo.mode === 'point' && !geo.camera);
+  var animate = !opts.initial && !opts.sync;
+  atlas.focusEvent(event, { animate: animate, keepCamera: customZoom });
+  focusedKey = key;
+  if (customZoom) {
+    atlas.setCamera({ center: geo.coord, zoom: 4 }, { animate: animate, duration: 520 });
   }
   renderChip(event, null, 0);
   renderCaption(event, null, 0);
+  if (animate) replaySwap(captionEl);
+}
+
+// 文章弹层关闭后重新对齐背景视图：保持当前选中事件与分幕进度，不滚动、不重播动效。
+function syncSelected() {
+  if (!selected || !atlas) return;
+  var geo = selected.geo;
+  var key = eventKey(selected);
+  if (geo && geo.mode === 'route' && geo.acts && geo.acts.length) {
+    actState = selectActEvent(actState, key, geo.acts.length, null);
+    setAct(selected, actState.index, { sync: true, announce: false, resetRoute: false });
+    return;
+  }
+  var customZoom = Boolean(geo && geo.mode === 'point' && !geo.camera);
+  atlas.focusEvent(selected, { animate: false, keepCamera: customZoom });
+  focusedKey = key;
+  if (customZoom) {
+    atlas.setCamera({ center: geo.coord, zoom: 4 }, { animate: false });
+  }
+  renderChip(selected, null, 0);
+  renderCaption(selected, null, 0);
+}
+
+function restoreAtlasFocus() {
+  if (!hasDocument || !selected) return;
+  var active = document.activeElement;
+  var article = document.getElementById('article');
+  var activeInArticle = Boolean(article && active && article.contains(active));
+  if (active && active !== document.body && !activeInArticle && document.contains(active)) return;
+  var card = cardEl(selected);
+  var main = card && card.querySelector('.atlas-chapter-main');
+  if (main) {
+    try { main.focus({ preventScroll: true }); } catch (error) { main.focus(); }
+  }
+}
+
+function currentActFor(event) {
+  if (selected && eventKey(selected) === eventKey(event)) return actState.index;
+  return 0;
+}
+
+function goToAct(event, target, source) {
+  var acts = event.geo && event.geo.acts;
+  if (!acts || !acts.length) return;
+  var nextIndex = clampActIndex(target, acts.length);
+  var current = currentActFor(event);
+  if (selected === event && current === nextIndex) {
+    if (source && source.classList && source.classList.contains('atlas-act-dot')) source.focus();
+    return;
+  }
+  if (selected === event) setAct(event, nextIndex, {});
+  else selectEvent(event, { act: nextIndex });
+  var keepSource = source && source.classList && source.classList.contains('atlas-act-btn') && !source.disabled;
+  if (keepSource) return;
+  var actsEl = cardEl(event) && cardEl(event).querySelector('[data-acts]');
+  var dot = actsEl && actsEl.querySelector('.atlas-act-dot[data-act="' + nextIndex + '"]');
+  if (dot) dot.focus();
 }
 
 function bindChapterEvents(chapter, event) {
@@ -307,31 +466,40 @@ function bindChapterEvents(chapter, event) {
   if (acts) {
     acts.querySelectorAll('.atlas-act-dot').forEach(function (dot) {
       dot.addEventListener('click', function () {
-        var index = Number(dot.dataset.act);
-        if (selected === event) setAct(event, index, {});
-        else selectEvent(event, { act: index });
+        goToAct(event, Number(dot.dataset.act), dot);
       });
     });
     var prev = acts.querySelector('[data-act-prev]');
     var next = acts.querySelector('[data-act-next]');
     if (prev) {
       prev.addEventListener('click', function () {
-        var current = actIndexByEvent.get(eventKey(event)) || 0;
-        if (current > 0) {
-          if (selected === event) setAct(event, current - 1, {});
-          else selectEvent(event, { act: current - 1 });
-        }
+        var count = event.geo.acts.length;
+        goToAct(event, stepActEvent({ key: eventKey(event), index: currentActFor(event) }, -1, count).index, prev);
       });
     }
     if (next) {
       next.addEventListener('click', function () {
-        var current = actIndexByEvent.get(eventKey(event)) || 0;
-        if (current < event.geo.acts.length - 1) {
-          if (selected === event) setAct(event, current + 1, {});
-          else selectEvent(event, { act: current + 1 });
-        }
+        var count = event.geo.acts.length;
+        goToAct(event, stepActEvent({ key: eventKey(event), index: currentActFor(event) }, 1, count).index, next);
       });
     }
+    acts.addEventListener('keydown', function (keyEvent) {
+      var key = keyEvent.key;
+      var delta = key === 'ArrowLeft' ? -1 : key === 'ArrowRight' ? 1 : 0;
+      var isHome = key === 'Home';
+      var isEnd = key === 'End';
+      if (!delta && !isHome && !isEnd) return;
+      if (keyEvent.altKey || keyEvent.ctrlKey || keyEvent.metaKey) return;
+      keyEvent.preventDefault();
+      var count = event.geo.acts.length;
+      var current = currentActFor(event);
+      var source = keyEvent.target && keyEvent.target.closest ? keyEvent.target.closest('button') : null;
+      var sourceDot = source && source.classList.contains('atlas-act-dot') ? source : null;
+      var base = sourceDot ? Number(sourceDot.dataset.act) : current;
+      if (!Number.isFinite(base)) base = current;
+      var target = isHome ? 0 : isEnd ? count - 1 : clampActIndex(base + delta, count);
+      goToAct(event, target, source);
+    });
   }
 }
 
@@ -357,6 +525,7 @@ function bindListKeyboard() {
 }
 
 function renderList() {
+  if (!listEl) return;
   listEl.innerHTML = events.map(cardMarkup).join('');
   events.forEach(function (event, index) {
     var chapter = listEl.children[index];
@@ -395,6 +564,10 @@ function initAtlas(manifest, articleController) {
     onOpen: function (event) {
       selectEvent(event, { scroll: true });
     },
+    onClose: function () {
+      syncSelected();
+      restoreAtlasFocus();
+    },
   });
 
   var initial = nearestToInitialYear(manifest.meta && manifest.meta.initialYear != null ? manifest.meta.initialYear : 1807);
@@ -404,8 +577,10 @@ function initAtlas(manifest, articleController) {
   controller.syncFromHash();
 }
 
-loadSite().then(function (site) {
-  initAtlas(site.manifest, site.controller);
-}).catch(function (error) {
-  console.error('行旅图志清单载入失败：请先运行 npm run build', error);
-});
+if (hasDocument) {
+  loadSite().then(function (site) {
+    initAtlas(site.manifest, site.controller);
+  }).catch(function (error) {
+    console.error('行旅图志清单载入失败：请先运行 npm run build', error);
+  });
+}
