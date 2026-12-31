@@ -1,5 +1,5 @@
 // 构建：扫 content/china 与 content/church 两个内容库，校验并生成时间线清单，
-// 把页面、清单和各记录文件夹原样放进 dist/。本地与 Netlify 跑同一套构建。
+// 把页面、地图基元、清单和各记录文件夹原样放进 dist/。本地与 Netlify 跑同一套构建。
 import { cpSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,7 +37,7 @@ if (!result.ok) {
 
 rmSync(dist, { recursive: true, force: true });
 mkdirSync(dist, { recursive: true });
-for (const file of ['index.html', 'timeline.css', 'timeline.js']) {
+for (const file of ['index.html', 'timeline.css', 'timeline.js', 'atlas-map.css', 'atlas-map.js']) {
   copyFileSync(join(root, file), join(dist, file));
 }
 const assets = join(root, 'assets');
