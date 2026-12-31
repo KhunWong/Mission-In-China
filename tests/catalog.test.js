@@ -1,5 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildTimelineManifest } from '../scripts/catalog.js';
 
 const siteMeta = {
@@ -150,4 +155,184 @@ test('没有文章文件的目录不进清单；无正文 hasBody 为假，有�
     result.manifest.events.map((event) => `${event.slug}:${event.hasBody}`),
     ['618-tang-founded:false', '1807-morrison-canton:true'],
   );
+});
+
+function buildWithGeo(geoJson) {
+  const record = entry('church', '635-jingjiao-changan', {
+    title: '景教传入长安', year: '635', description: '景教传入唐代中国。', category: '基督教在华',
+  });
+  return buildTimelineManifest({ siteMeta, entries: [{ ...record, geoJson }] });
+}
+
+const point = { mode: 'point', place: '长安', coord: [108.94, 34.26] };
+
+test('point 的经纬度、注记、依据与镜头原样进入清单', () => {
+  const geo = {
+    ...point,
+    note: '坐标为近似示意。',
+    sourceBasis: '事件标题指明长安。',
+    camera: { center: [109, 34], zoom: 3.5 },
+  };
+  const result = buildWithGeo(JSON.stringify(geo));
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.manifest.events[0].geo, geo);
+});
+
+test('geo.json 非法 JSON、非对象、缺失或未知 mode 均返回带事件路径的错误', () => {
+  for (const text of ['', '{']) {
+    assert.deepEqual(buildWithGeo(text), {
+      ok: false, errors: ['church/635-jingjiao-changan: geo.json 不是合法 JSON'],
+    });
+  }
+  for (const text of ['null', '[]', '{}', '{"mode":"city"}']) {
+    assert.deepEqual(buildWithGeo(text), {
+      ok: false, errors: ['church/635-jingjiao-changan: geo.json 的 mode 必须是 point / region / route'],
+    });
+  }
+});
+
+function assertGeoError(geo, field) {
+  const text = JSON.stringify(geo);
+  const result = buildWithGeo(text);
+  assert.equal(result.ok, false, text);
+  assert.ok(result.errors.some(message => message.startsWith('church/635-jingjiao-changan: geo.json')
+    && message.includes(field)), `${text}: ${result.errors}`);
+}
+
+test('point 严格校验非空地名、[lng, lat]、公共字段和镜头，不接受其他字段', () => {
+  for (const coord of [[181, 0], [-181, 0], [0, 91], [0, -91], ['1', 2], [1], [1, 2, 3], null, undefined]) {
+    assert.deepEqual(buildWithGeo(JSON.stringify({ ...point, coord })), {
+      ok: false, errors: ['church/635-jingjiao-changan: geo.json 坐标必须是合法的 [lng, lat]'],
+    });
+  }
+  for (const [fields, field] of [
+    [{ place: undefined }, 'place'], [{ place: '  ' }, 'place'], [{ place: 42 }, 'place'],
+    [{ note: null }, 'note'], [{ sourceBasis: [] }, 'sourceBasis'],
+    [{ camera: null }, 'camera'], [{ camera: { zoom: 1 } }, '[lng, lat]'],
+    [{ camera: { center: [0, 91], zoom: 1 } }, '[lng, lat]'],
+    [{ camera: { center: [0, 0], zoom: 1, tilt: 2 } }, 'tilt'],
+    [{ bbox: [0, 0, 1, 1] }, 'bbox'], [{ typo: true }, 'typo'],
+  ]) {
+    assertGeoError({ ...point, ...fields }, field);
+  }
+  for (const zoom of [0, 13, '2', undefined]) {
+    assertGeoError({ ...point, camera: { center: [0, 0], zoom } }, 'zoom');
+  }
+});
+
+test('region 保留合法边界，拒绝空标签、越界、倒置或退化的 bbox', () => {
+  const region = { mode: 'region', label: '全球', bbox: [-180, -90, 180, 90] };
+  const result = buildWithGeo(JSON.stringify(region));
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.manifest.events[0].geo, region);
+  assertGeoError({ ...region, label: ' ' }, 'label');
+  for (const bbox of [undefined, [0, 1], [0, 1, 2, 3, 4], ['0', 1, 2, 3], [-181, 0, 1, 1],
+    [0, 0, 1, 91], [2, 0, 1, 1], [0, 2, 1, 1], [1, 0, 1, 1], [0, 1, 1, 1]]) {
+    assertGeoError({ ...region, bbox }, 'bbox');
+  }
+});
+
+const start = { name: '起点', coord: [-180, -90] };
+const passage = { name: '中转', coord: [180, 90], kind: 'passage', caption: '示意' };
+const route = { mode: 'route', waypoints: [start, passage] };
+
+test('route 至少两站，校验每站的字段，只有省略 kind 时才默认 stop', () => {
+  const result = buildWithGeo(JSON.stringify(route));
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.manifest.events[0].geo, {
+    mode: 'route', waypoints: [{ ...start, kind: 'stop' }, passage],
+  });
+  for (const waypoints of [undefined, {}, [], [start], [start, null]]) {
+    assertGeoError({ ...route, waypoints }, 'waypoints');
+  }
+  for (const [fields, field] of [
+    [{ name: undefined }, 'name'], [{ name: ' ' }, 'name'], [{ coord: [91, 180] }, '[lng, lat]'],
+    [{ kind: 'transfer' }, 'kind'], [{ kind: null }, 'kind'], [{ caption: 1 }, 'caption'], [{ extra: '' }, 'extra'],
+  ]) {
+    assertGeoError({ ...route, waypoints: [start, { ...passage, ...fields }] }, field);
+  }
+});
+
+test('route 分幕保留说明和镜头，through 是从 0 起、允许相等但不能回退的站点索引', () => {
+  const first = { title: '出发', through: 0, camera: { center: [1, 2], zoom: 1 } };
+  const last = { title: '后续延伸', through: 1, caption: '印经', camera: { center: [3, 4], zoom: 12 } };
+  const geo = {
+    mode: 'route',
+    waypoints: [{ ...start, kind: 'stop' }, { name: '延伸', coord: [3, 4], kind: 'extension' }],
+    acts: [first, { title: '回望', through: 0 }, last],
+  };
+  const result = buildWithGeo(JSON.stringify(geo));
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.manifest.events[0].geo, geo);
+  for (const acts of [null, {}, [], [null]]) assertGeoError({ ...route, acts }, 'acts');
+  for (const through of [undefined, -1, 2, 0.5, '1']) {
+    assertGeoError({ ...route, acts: [{ ...first, through }] }, 'through');
+  }
+  assertGeoError({ ...route, acts: [last, first] }, 'through');
+  for (const [fields, field] of [
+    [{ title: ' ' }, 'title'], [{ caption: false }, 'caption'], [{ typo: 1 }, 'typo'],
+    [{ camera: { center: [181, 0], zoom: 2 } }, '[lng, lat]'],
+    [{ camera: { center: [1, 2], zoom: 13 } }, 'zoom'],
+    [{ camera: { ...first.camera, tilt: 1 } }, 'tilt'],
+  ]) {
+    assertGeoError({ ...route, acts: [{ ...first, ...fields }] }, field);
+  }
+});
+
+// 在副本里运行真实构建，避免改写工作区的内容和 dist/。
+function buildFixture(t) {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'timeline-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of readdirSync(root)) {
+    if (['scripts', 'content'].includes(name) || /\.(html|js|css|json)$/.test(name)) {
+      cpSync(join(root, name), join(dir, name), { recursive: true });
+    }
+  }
+  return dir;
+}
+
+function runBuild(cwd) {
+  return spawnSync(process.execPath, ['scripts/build.js'], { cwd, encoding: 'utf8' });
+}
+
+test('构建汇总多个目录的 geo.json 错误并以非零状态退出', t => {
+  const dir = buildFixture(t);
+  writeFileSync(join(dir, 'content/church/635-jingjiao-changan/geo.json'), '{');
+  writeFileSync(join(dir, 'content/china/1842-nanjing-treaty/geo.json'), '{}');
+  const result = runBuild(dir);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /church\/635-jingjiao-changan: geo\.json 不是合法 JSON/);
+  assert.match(result.stderr, /china\/1842-nanjing-treaty: geo\.json 的 mode 必须是 point \/ region \/ route/);
+});
+
+test('构建将根目录 assets/ 及其子目录原样复制到 dist/', t => {
+  const dir = buildFixture(t);
+  mkdirSync(join(dir, 'assets/maps'), { recursive: true });
+  writeFileSync(join(dir, 'assets/maps/world.json'), '{}');
+  const result = runBuild(dir);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(join(dir, 'dist/assets/maps/world.json'), 'utf8'), '{}');
+});
+
+test('没有 assets/ 也能构建仓内 23 条事件，只有四个城市和马礼逊行程含 geo', t => {
+  const dir = buildFixture(t);
+  const result = runBuild(dir);
+  assert.equal(result.status, 0, result.stderr);
+  const { events } = JSON.parse(readFileSync(join(dir, 'dist/timeline-manifest.json'), 'utf8'));
+  assert.equal(events.length, 23);
+  const located = events.filter(event => Object.hasOwn(event, 'geo'));
+  assert.deepEqual(located.map(({ collection, slug, geo }) => [`${collection}/${slug}`, geo.mode, geo.place]), [
+    ['church/635-jingjiao-changan', 'point', '长安'],
+    ['church/1294-franciscans-dadu', 'point', '大都'],
+    ['church/1600-ricci-beijing', 'point', '北京'],
+    ['church/1807-morrison-canton', 'route', undefined],
+    ['china/1842-nanjing-treaty', 'point', '南京'],
+  ]);
+  const { waypoints, acts } = located.find(event => event.geo.mode === 'route').geo;
+  assert.deepEqual(waypoints.map(({ name, kind }) => [name, kind]), [
+    ['伦敦', 'stop'], ['取道美国转船（示意）', 'passage'], ['澳门', 'stop'], ['广州', 'stop'], ['马六甲', 'extension'],
+  ]);
+  assert.deepEqual(acts.map(act => act.through), [0, 1, 2, 3, 4]);
+  assert.match(acts.at(-1).title, /后续延伸/);
 });

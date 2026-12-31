@@ -16,11 +16,14 @@ for (const collection of ['china', 'church']) {
   for (const item of readdirSync(dir, { withFileTypes: true })) {
     if (!item.isDirectory()) continue;
     const article = join(dir, item.name, 'index.md');
+    if (!existsSync(article)) continue; // 半成品目录不上线
+    const geo = join(dir, item.name, 'geo.json');
     entries.push({
       collection,
       slug: item.name,
       path: `content/${collection}/${item.name}/index.md`,
-      markdown: existsSync(article) ? readFileSync(article, 'utf8') : null,
+      markdown: readFileSync(article, 'utf8'),
+      geoJson: existsSync(geo) ? readFileSync(geo, 'utf8') : null,
     });
   }
 }
@@ -37,9 +40,10 @@ mkdirSync(dist, { recursive: true });
 for (const file of ['index.html', 'timeline.css', 'timeline.js']) {
   copyFileSync(join(root, file), join(dist, file));
 }
+const assets = join(root, 'assets');
+if (existsSync(assets)) cpSync(assets, join(dist, 'assets'), { recursive: true });
 writeFileSync(join(dist, 'timeline-manifest.json'), JSON.stringify(result.manifest));
 for (const entry of entries) {
-  if (entry.markdown == null) continue; // 半成品目录不上线
   cpSync(join(root, 'content', entry.collection, entry.slug), join(dist, 'content', entry.collection, entry.slug), { recursive: true });
 }
 console.log(`已生成 dist/：${result.manifest.events.length} 条记录`);
