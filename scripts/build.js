@@ -37,7 +37,7 @@ if (!result.ok) {
 
 rmSync(dist, { recursive: true, force: true });
 mkdirSync(dist, { recursive: true });
-for (const file of ['index.html', 'timeline.css', 'timeline.js', 'atlas-map.css', 'atlas-map.js', 'atlas.css', 'atlas.js', 'article.js', 'site.js']) {
+for (const file of ['index.html', 'timeline.css', 'timeline.js', 'atlas-map.css', 'atlas-map.js', 'atlas.css', 'atlas.js', 'article.js', 'site.js', 'view-switch.js']) {
   copyFileSync(join(root, file), join(dist, file));
 }
 const assets = join(root, 'assets');

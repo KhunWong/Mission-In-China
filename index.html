@@ -4,15 +4,18 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>福音入华｜新教在中国大陆的历史</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="timeline.css">
   <link rel="stylesheet" href="atlas.css">
 </head>
 <body data-view="atlas">
   <header class="topbar">
     <div class="brand"><h1>福音入华</h1><span>新教在中国大陆的历史长卷</span></div>
+    <div class="view-switch-slot" id="viewSwitchSlot" role="group" aria-label="切换视图">
+      <button type="button" data-view="atlas" aria-controls="atlasView" aria-pressed="true">行旅图志</button>
+      <button type="button" data-view="timeline" aria-controls="timelineView" aria-pressed="false">时间轴视图</button>
+    </div>
     <div class="current"><b id="eraName">清朝</b><span>约 <strong id="currentYear">1807</strong> 年</span></div>
-    <!-- 顶部视图切换按钮由后续整合票注入此容器 -->
-    <div class="view-switch-slot" id="viewSwitchSlot"></div>
     <div class="legend">
       <span><i class="china-dot"></i>中国历史</span>
       <span><i class="gospel-dot"></i>新教历史</span>
@@ -58,7 +61,7 @@
 
   <div id="article" class="article-modal" hidden>
     <div class="article-backdrop" data-close-article></div>
-    <div class="article-panel" role="dialog" aria-modal="true" aria-labelledby="articleTitle">
+    <div class="article-panel" role="dialog" aria-modal="true" aria-labelledby="articleTitle" aria-owns="viewSwitchSlot">
       <button type="button" class="article-close" data-close-article aria-label="关闭">×</button>
       <header>
         <span id="articleMeta"></span>

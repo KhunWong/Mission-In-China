@@ -366,6 +366,7 @@ function selectEvent(event, options) {
   var key = eventKey(event);
   var switched = !selected || eventKey(selected) !== key;
   selected = event;
+  controller.views.select('atlas', event);
   updateActiveCards();
   if (opts.scroll) scrollCardTo(event, opts.initial ? 'auto' : 'smooth');
   var geo = event.geo;
@@ -458,7 +459,6 @@ function bindChapterEvents(chapter, event) {
   var read = chapter.querySelector('[data-read]');
   if (read) {
     read.addEventListener('click', function () {
-      selectEvent(event);
       controller.requestOpen(event);
     });
   }
@@ -560,21 +560,17 @@ function initAtlas(manifest, articleController) {
   atlas.setEvents(events);
   renderList();
 
-  controller.subscribe({
-    onOpen: function (event) {
-      selectEvent(event, { scroll: true });
+  var initial = nearestToInitialYear(manifest.meta && manifest.meta.initialYear != null ? manifest.meta.initialYear : 1807);
+  controller.views.subscribe('atlas', {
+    onActivate: function (event) {
+      atlas.resize();
+      selectEvent(event || initial, { initial: true, scroll: true });
     },
     onClose: function () {
       syncSelected();
       restoreAtlasFocus();
     },
   });
-
-  var initial = nearestToInitialYear(manifest.meta && manifest.meta.initialYear != null ? manifest.meta.initialYear : 1807);
-  if (initial) {
-    selectEvent(initial, { initial: true, scroll: true });
-  }
-  controller.syncFromHash();
 }
 
 if (hasDocument) {

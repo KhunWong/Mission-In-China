@@ -7,10 +7,10 @@ import { loadSite } from './site.js';
   var eventsLayer = document.getElementById('events');
   var ticksLayer = document.getElementById('ticks');
   var controller;
-  var data, start, end, px, offset = 160, initialYear = 1807, hasPositioned = false;
+  var data, start, end, px, initialYear;
 
   function yearToX(year) {
-    return (year - start) * px + offset;
+    return (year - start) * px;
   }
 
   function escapeHtml(value) {
@@ -35,8 +35,6 @@ import { loadSite } from './site.js';
     });
   }
 
-
-
   function highlight(event) {
     document.querySelectorAll('.event.active').forEach(function (active) {
       active.classList.remove('active');
@@ -46,12 +44,11 @@ import { loadSite } from './site.js';
     if (card) card.classList.add('active');
   }
 
-  function scrollToEvent(event) {
-    viewport.scrollLeft = Math.max(0, yearToX(event.year) - viewport.clientWidth / 2);
-  }
-
-  function openFromCard(event) {
-    controller.requestOpen(event);
+  function positionEvent(event) {
+    highlight(event);
+    var year = event ? event.year : initialYear;
+    viewport.scrollTo({ left: yearToX(year), behavior: 'instant' });
+    updateHeader();
   }
 
   function renderEvent(item) {
@@ -63,39 +60,23 @@ import { loadSite } from './site.js';
     el.style.left = yearToX(event.year) + 'px';
     el.style.setProperty('--lane', item.lane);
     el.innerHTML = '<button class="card" type="button"><span class="date">' + escapeHtml(event.year + ' · ' + event.category) + '</span><strong>' + escapeHtml(event.title) + '</strong><span class="summary">' + escapeHtml(event.description) + '</span></button><span class="stem"></span>';
-    el.querySelector('.card').addEventListener('click', function () {
-      openFromCard(event);
+    var card = el.querySelector('.card');
+    card.addEventListener('focus', function () {
+      controller.views.select('timeline', event);
+      highlight(event);
+    });
+    card.addEventListener('click', function () {
+      controller.requestOpen(event);
     });
     eventsLayer.appendChild(el);
   }
 
   function updateHeader() {
-    var year = Math.round(start + (viewport.scrollLeft + viewport.clientWidth / 2 - offset) / px);
+    if (document.body.dataset.view !== 'timeline') return;
+    var year = Math.round(start + viewport.scrollLeft / px);
     year = Math.max(start, Math.min(end, year));
     document.getElementById('currentYear').textContent = year;
     document.getElementById('eraName').textContent = eraFor(year);
-  }
-
-  function positionInitial() {
-    if (controller && controller.currentEvent()) {
-      scrollToEvent(controller.currentEvent());
-    } else {
-      viewport.scrollLeft = Math.max(0, yearToX(initialYear) - viewport.clientWidth / 2);
-    }
-    updateHeader();
-  }
-
-  // 视图初次可见时补上横向定位：隐藏元素在 display:none 时无法设置 scrollLeft。
-  if (typeof ResizeObserver === 'function') {
-    new ResizeObserver(function () {
-      if (viewport.clientWidth === 0) return;
-      if (!hasPositioned) {
-        hasPositioned = true;
-        positionInitial();
-      } else {
-        updateHeader();
-      }
-    }).observe(viewport);
   }
 
   function initTimeline(config) {
@@ -104,7 +85,8 @@ import { loadSite } from './site.js';
     end = config.meta.endYear;
     px = config.meta.pixelsPerYear;
     initialYear = config.meta.initialYear;
-    canvas.style.width = (yearToX(end) + 300) + 'px';
+    // 两端各留半屏，首尾事件也能居中；scrollLeft 正好是中心年份的相对位移。
+    canvas.style.width = 'calc(100% + ' + yearToX(end) + 'px)';
     ticksLayer.innerHTML = '';
     eventsLayer.innerHTML = '';
     for (var year = start; year <= end; year += 10) {
@@ -117,17 +99,11 @@ import { loadSite } from './site.js';
     ['top', 'bottom'].forEach(function (side) {
       assignLanes(data.filter(function (event) { return event.side === side; })).forEach(renderEvent);
     });
-    if (viewport.clientWidth > 0) {
-      hasPositioned = true;
-      positionInitial();
-    } else {
-      updateHeader();
-    }
   }
 
   document.querySelectorAll('.quick button').forEach(function (button) {
     button.addEventListener('click', function () {
-      viewport.scrollTo({ left: yearToX(Number(button.dataset.year)) - viewport.clientWidth / 2, behavior: 'smooth' });
+      viewport.scrollTo({ left: yearToX(Number(button.dataset.year)), behavior: 'smooth' });
     });
   });
   viewport.addEventListener('scroll', updateHeader);
@@ -140,24 +116,16 @@ import { loadSite } from './site.js';
     }
     if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
       event.preventDefault();
-      viewport.scrollLeft += event.deltaY;
+      // 连续滚轮事件逐次累加，不让下一帧打断尚未完成的平滑滚动。
+      viewport.scrollBy({ left: event.deltaY, behavior: 'instant' });
     }
   }, { passive: false });
 
   /* 时间线清单由构建生成（npm run build）；双击 HTML 的 file:// 打开方式不再支持。 */
   loadSite().then(function (site) {
     controller = site.controller;
-    controller.subscribe({
-      onOpen: function (event) {
-        highlight(event);
-        scrollToEvent(event);
-      },
-      onClose: function () {
-        highlight(null);
-      }
-    });
     initTimeline(site.manifest);
-    controller.syncFromHash();
+    controller.views.subscribe('timeline', { onActivate: positionEvent });
   }).catch(function (error) {
     console.error('时间线清单载入失败：请先运行 npm run build', error);
   });
