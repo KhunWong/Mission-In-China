@@ -1,0 +1,117 @@
+/* 行旅地图基础样式。颜色跟页面的宣纸变量走，缺变量时用同一套色值。 */
+.atlas-map {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  color: var(--ink, #263432);
+  background:
+    radial-gradient(120% 90% at 50% 42%, var(--paper-light, #f8f4ea) 0%, var(--paper, #eee8dc) 68%, #e4d9c6 100%);
+  box-shadow: inset 0 0 0 1px rgba(178, 138, 79, 0.38);
+  font-family: "Noto Serif SC", "Songti SC", "STSong", "PingFang SC", serif;
+  touch-action: pan-y;
+  user-select: none;
+}
+.atlas-map-stage,
+.atlas-map-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: hidden;
+}
+.atlas-map-overlay { pointer-events: none; }
+.atlas-land {
+  fill: #e3d7c3;
+  stroke: rgba(38, 52, 50, 0.72);
+  stroke-width: 0.8;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.atlas-graticule {
+  fill: none;
+  stroke: var(--soft, #6f7974);
+  stroke-width: 0.55;
+  opacity: 0.38;
+  vector-effect: non-scaling-stroke;
+}
+.atlas-region {
+  fill: rgba(169, 79, 67, 0.14);
+  stroke: var(--red, #a94f43);
+  stroke-width: 1.25;
+  vector-effect: non-scaling-stroke;
+}
+.atlas-region.church {
+  fill: rgba(79, 120, 111, 0.16);
+  stroke: var(--green, #4f786f);
+}
+.atlas-region.is-dim { opacity: 0.4; }
+.atlas-route {
+  fill: none;
+  stroke: var(--ink, #263432);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.atlas-route.china { stroke: var(--red, #a94f43); }
+.atlas-route.church { stroke: var(--green, #4f786f); }
+.atlas-route.passage {
+  stroke: var(--soft, #6f7974);
+  stroke-dasharray: 5 4;
+  stroke-width: 1.5;
+}
+.atlas-route.extension {
+  stroke: var(--gold, #b28a4f);
+  stroke-dasharray: 1.5 3.5;
+  stroke-width: 1.8;
+}
+.atlas-route.is-dim { opacity: 0.38; }
+.atlas-marker.stop circle {
+  fill: var(--ink, #263432);
+  stroke: var(--paper-light, #f8f4ea);
+  stroke-width: 1.25;
+}
+.atlas-marker.china.stop circle { fill: var(--red, #a94f43); }
+.atlas-marker.church.stop circle { fill: var(--green, #4f786f); }
+.atlas-marker.passage circle {
+  fill: var(--paper-light, #f8f4ea);
+  stroke: var(--soft, #6f7974);
+  stroke-width: 1.4;
+  stroke-dasharray: 2 1.6;
+}
+.atlas-marker.extension polygon {
+  fill: var(--gold, #b28a4f);
+  stroke: var(--paper-light, #f8f4ea);
+  stroke-width: 1.5;
+}
+.atlas-marker.is-dim { opacity: 0.4; }
+.atlas-label,
+.atlas-marker-caption {
+  font-size: 12px;
+  fill: var(--ink, #263432);
+  stroke: var(--paper-light, #f8f4ea);
+  stroke-width: 3px;
+  paint-order: stroke fill;
+}
+.atlas-marker.extension .atlas-label,
+.atlas-marker-caption { fill: var(--gold, #b28a4f); }
+.atlas-marker.extension .atlas-label { font-weight: 700; }
+.atlas-marker-caption { font-size: 11px; }
+.atlas-note {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 12px;
+  z-index: 2;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid rgba(178, 138, 79, 0.7);
+  background: rgba(248, 244, 234, 0.94);
+  color: var(--ink, #263432);
+  font-size: 13px;
+  line-height: 1.45;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+}

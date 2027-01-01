@@ -52,6 +52,7 @@ function toEvent(entry, errors) {
   if (fields.year && !/^\d+$/.test(fields.year)) {
     errors.push(`${label}: year 必须是整数年份`);
   }
+  const geo = entry.geoJson == null ? null : parseGeo(entry.geoJson, label, errors);
   if (errors.length > errorCount) return null;
   return {
     slug: entry.slug,
@@ -63,7 +64,122 @@ function toEvent(entry, errors) {
     side: collection.side,
     path: entry.path,
     hasBody,
+    ...(geo && { geo }),
   };
+}
+
+const GEO_FIELDS = {
+  point: ['place', 'coord'],
+  region: ['label', 'bbox'],
+  route: ['waypoints', 'acts'],
+};
+
+function parseGeo(text, label, errors) {
+  const report = message => errors.push(`${label}: geo.json ${message}`);
+  let geo;
+  try {
+    geo = JSON.parse(text);
+  } catch {
+    report('不是合法 JSON');
+    return null;
+  }
+  if (typeof geo?.mode !== 'string' || !Object.hasOwn(GEO_FIELDS, geo.mode)) {
+    report('的 mode 必须是 point / region / route');
+    return null;
+  }
+  checkObject(geo, '', ['mode', 'note', 'sourceBasis', 'camera', ...GEO_FIELDS[geo.mode]], report);
+  for (const key of ['note', 'sourceBasis']) {
+    if (geo[key] !== undefined && typeof geo[key] !== 'string') report(`${key} 必须是字符串`);
+  }
+  checkCamera(geo.camera, 'camera', report);
+  if (geo.mode === 'point') {
+    if (!nonEmptyString(geo.place)) report('place 必须是非空字符串');
+    checkCoord(geo.coord, report);
+  } else if (geo.mode === 'region') {
+    if (!nonEmptyString(geo.label)) report('label 必须是非空字符串');
+    if (!validBbox(geo.bbox)) report('bbox 必须是合法的 [west, south, east, north]，且 west < east、south < north');
+  } else {
+    checkRoute(geo, report);
+  }
+  return geo;
+}
+
+function checkObject(value, name, keys, report) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    report(`${name} 必须是对象`);
+    return false;
+  }
+  for (const key of Object.keys(value)) {
+    if (!keys.includes(key)) report(`不允许的字段 ${name ? `${name}.` : ''}${key}`);
+  }
+  return true;
+}
+
+function nonEmptyString(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function validPosition(lng, lat) {
+  return Number.isFinite(lng) && Math.abs(lng) <= 180 && Number.isFinite(lat) && Math.abs(lat) <= 90;
+}
+
+function validBbox(bbox) {
+  if (!Array.isArray(bbox) || bbox.length !== 4) return false;
+  const [west, south, east, north] = bbox;
+  return validPosition(west, south) && validPosition(east, north) && west < east && south < north;
+}
+
+function checkCoord(coord, report) {
+  if (!Array.isArray(coord) || coord.length !== 2 || !validPosition(coord[0], coord[1])) {
+    report('坐标必须是合法的 [lng, lat]');
+  }
+}
+
+function checkCamera(camera, name, report) {
+  if (camera === undefined || !checkObject(camera, name, ['center', 'zoom'], report)) return;
+  checkCoord(camera.center, report);
+  if (!Number.isFinite(camera.zoom) || camera.zoom < 1 || camera.zoom > 12) {
+    report(`${name}.zoom 必须是 1 到 12 之间的数值`);
+  }
+}
+
+function checkRoute({ waypoints, acts }, report) {
+  if (!Array.isArray(waypoints) || waypoints.length < 2) {
+    report('waypoints 必须是至少含 2 个站点的数组');
+    return;
+  }
+  for (const [i, point] of waypoints.entries()) {
+    const path = `waypoints[${i}]`;
+    if (!checkObject(point, path, ['name', 'coord', 'kind', 'caption'], report)) continue;
+    if (!nonEmptyString(point.name)) report(`${path}.name 必须是非空字符串`);
+    checkCoord(point.coord, report);
+    if (point.kind === undefined) point.kind = 'stop';
+    if (!['stop', 'passage', 'extension'].includes(point.kind)) {
+      report(`${path}.kind 必须是 stop / passage / extension`);
+    }
+    if (point.caption !== undefined && typeof point.caption !== 'string') report(`${path}.caption 必须是字符串`);
+  }
+
+  if (acts === undefined) return;
+  if (!Array.isArray(acts) || acts.length === 0) {
+    report('acts 必须是非空数组');
+    return;
+  }
+  let previous = 0;
+  for (const [i, act] of acts.entries()) {
+    const path = `acts[${i}]`;
+    if (!checkObject(act, path, ['title', 'caption', 'through', 'camera'], report)) continue;
+    if (!nonEmptyString(act.title)) report(`${path}.title 必须是非空字符串`);
+    if (act.caption !== undefined && typeof act.caption !== 'string') report(`${path}.caption 必须是字符串`);
+    checkCamera(act.camera, `${path}.camera`, report);
+    if (!Number.isInteger(act.through) || act.through < 0 || act.through >= waypoints.length) {
+      report(`${path}.through 必须是 0 到 ${waypoints.length - 1} 之间的整数`);
+    } else if (act.through < previous) {
+      report(`${path}.through 不能小于前一幕的站点索引`);
+    } else {
+      previous = act.through;
+    }
+  }
 }
 
 // 解析 frontmatter 的一个扁平子集：每行一个 `key: value`，值可加引号。
