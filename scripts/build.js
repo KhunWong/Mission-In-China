@@ -18,13 +18,11 @@ for (const collection of ['china', 'church']) {
     if (!item.isDirectory()) continue;
     const article = join(dir, item.name, 'index.md');
     if (!existsSync(article)) continue; // 半成品目录不上线
-    const geo = join(dir, item.name, 'geo.json');
     entries.push({
       collection,
       slug: item.name,
       path: `content/${collection}/${item.name}/index.md`,
       markdown: readFileSync(article, 'utf8'),
-      geoJson: existsSync(geo) ? readFileSync(geo, 'utf8') : null,
     });
   }
 }
