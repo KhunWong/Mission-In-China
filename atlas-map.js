@@ -24,6 +24,7 @@
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const MERCATOR_LIMIT = 85.05112878;
+let mapCount = 0;
 
 export const DEFAULT_BASE_URL = 'assets/world-110m.json';
 export const VIEW_LAT = { min: -60, max: 78 };
@@ -49,7 +50,7 @@ export function normalizeCamera(camera) {
   if (!Number.isFinite(zoom)) zoom = CHINA_OVERVIEW.zoom;
   return {
     center: [
-      Number.isFinite(lng) ? lng : CHINA_OVERVIEW.center[0],
+      Number.isFinite(lng) ? wrapDelta(lng) : CHINA_OVERVIEW.center[0],
       Number.isFinite(lat) ? Math.min(VIEW_LAT.max, Math.max(VIEW_LAT.min, lat)) : CHINA_OVERVIEW.center[1],
     ],
     zoom: Math.min(12, Math.max(1, zoom)),
@@ -293,10 +294,11 @@ export function fitCamera(geo) {
   if (!bounds) return { ...CHINA_OVERVIEW, center: [...CHINA_OVERVIEW.center] };
   const lngSpan = Math.max(bounds.east - bounds.west, 0.4);
   const latSpan = Math.abs(projectMercator(0, bounds.north)[1] - projectMercator(0, bounds.south)[1]);
-  const span = Math.max(lngSpan, latSpan, 0.4) * 1.45;
+  const route = geo?.mode === 'route';
+  const span = Math.max(lngSpan, latSpan, 0.4) * (route ? 2 : 1.45);
   return normalizeCamera({
     center: [(bounds.west + bounds.east) / 2, (bounds.south + bounds.north) / 2],
-    zoom: 1 + Math.log2(360 / span),
+    zoom: Math.min(route ? 6 : 12, 1 + Math.log2(360 / span)),
   });
 }
 
@@ -306,7 +308,12 @@ function boundsOf(geo) {
     const [west, south, east, north] = geo.bbox;
     points.push([west, south], [east, north]);
   } else if (geo?.mode === 'route') {
-    for (const waypoint of geo.waypoints || []) if (Array.isArray(waypoint.coord)) points.push(waypoint.coord);
+    // 沿行进方向展开经度，跨反经线时框住太平洋，而不是欧亚大陆。
+    for (const { coord } of geo.waypoints || []) {
+      if (!Array.isArray(coord)) continue;
+      const previous = points.at(-1)?.[0] ?? coord[0];
+      points.push([previous + wrapDelta(coord[0] - previous), coord[1]]);
+    }
   } else if (Array.isArray(geo?.coord)) points.push(geo.coord);
   if (!points.length) return null;
   return {
@@ -379,7 +386,18 @@ export function createAtlasMap(container, options = {}) {
   land.setAttribute('class', 'atlas-land');
   land.setAttribute('fill-rule', 'evenodd');
   const shapes = document.createElementNS(SVG_NS, 'g');
-  stage.append(grid, land, shapes);
+  // 在东西两侧复用同一底图，让镜头能平滑越过 ±180°。
+  const world = document.createElementNS(SVG_NS, 'g');
+  const worldId = `atlas-world-${++mapCount}`;
+  world.setAttribute('id', worldId);
+  world.append(grid, land, shapes);
+  stage.append(world);
+  for (const offset of [-360, 360]) {
+    const copy = document.createElementNS(SVG_NS, 'use');
+    copy.setAttribute('href', `#${worldId}`);
+    copy.setAttribute('x', String(offset));
+    stage.append(copy);
+  }
   const overlay = document.createElementNS(SVG_NS, 'svg');
   overlay.setAttribute('class', 'atlas-map-overlay');
   const noteEl = document.createElement('p');
@@ -445,21 +463,22 @@ export function createAtlasMap(container, options = {}) {
     overlay.setAttribute('width', String(width));
     overlay.setAttribute('height', String(height));
     overlay.replaceChildren();
-    const screen = (lng, lat) => {
-      const [x, y] = projectSvg(lng, lat);
+    const screen = (lng, lat, anchor = lng) => {
+      const offset = 360 * Math.round((camera.center[0] - anchor) / 360);
+      const [x, y] = projectSvg(lng + offset, lat);
       return [(x - box.x) / box.width * width, (y - box.y) / box.height * height];
     };
-    for (const item of items()) drawItem(item, screen);
+    for (const item of items()) drawItem(item, screen, width, height);
     noteEl.hidden = note === '';
     noteEl.textContent = note;
   }
 
-  function drawItem(item, screen) {
+  function drawItem(item, screen, width, height) {
     const geo = geoOf(item);
     const dim = focus && !sameEvent(item, focus.event) ? 'is-dim' : '';
     const tone = toneOf(item);
     if (geo.mode === 'point' && Array.isArray(geo.coord)) {
-      drawMarker(screen, geo.coord, geo.place || item.title || '', 'stop', tone, dim);
+      drawMarker(screen(...geo.coord), geo.place || item.title || '', 'stop', tone, dim);
     } else if (geo.mode === 'region' && Array.isArray(geo.bbox)) {
       const [west, south, east, north] = geo.bbox;
       drawLabel(screen((west + east) / 2, (south + north) / 2), geo.label || item.title || '', tone, dim);
@@ -483,7 +502,11 @@ export function createAtlasMap(container, options = {}) {
         const from = revealed.waypoints[i - 1];
         const to = revealed.waypoints[i];
         const kind = segmentKind(from, to);
-        const parts = traceRoute([from, to]).map(part => part.line.map(coord => screen(coord[0], coord[1])));
+        const parts = traceRoute([from, to]).map(({ line }) => {
+          // 同一段必须投到同一份底图上，否则背向镜头的一段会横穿画面。
+          const anchor = (line[0][0] + line.at(-1)[0]) / 2;
+          return line.map(([lng, lat]) => screen(lng, lat, anchor));
+        });
         const clipped = fraction >= 1 ? parts : clipPolylineParts(parts, fraction);
         for (const line of clipped) {
           if (line.length < 2) continue;
@@ -493,18 +516,23 @@ export function createAtlasMap(container, options = {}) {
           overlay.append(polyline);
         }
       }
-      for (let i = 0; i < revealed.waypoints.length; i++) {
-        const waypoint = revealed.waypoints[i];
+      const positions = revealed.waypoints.map(point => screen(...point.coord));
+      for (const [i, waypoint] of revealed.waypoints.entries()) {
         const appear = animating ? fractionAt(i) : 1;
         if (appear <= 0) continue;
-        drawMarker(screen, waypoint.coord, waypoint.name, waypoint.kind || 'stop', tone, dim, waypoint.kind === 'extension' ? waypoint.caption : '', appear);
+        const [x, y] = positions[i];
+        const caption = waypoint.kind === 'extension' ? waypoint.caption : '';
+        // 相邻两站分侧排字；已走过的站点靠近标题或底部注记时只留圆点。
+        const old = through != null && i < revealed.through - 1;
+        const edge = x < 12 || x > width - 12 || y < height * 0.2 || y > height * 0.8;
+        const room = 20 + Math.max(waypoint.name.length * 12, (caption?.length || 0) * 11);
+        const left = x + room > width || positions.some(([px, py]) => px > x && px - x < room && Math.abs(py - y) < 22);
+        drawMarker(positions[i], old && edge ? '' : waypoint.name, waypoint.kind || 'stop', tone, dim, caption, appear, left);
       }
     }
   }
 
-  function drawMarker(screen, coord, label, kind, tone, dim, caption = '', appear = 1) {
-    if (!Array.isArray(coord)) return;
-    const [x, y] = screen(coord[0], coord[1]);
+  function drawMarker([x, y], label, kind, tone, dim, caption = '', appear = 1, left = false) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     const group = document.createElementNS(SVG_NS, 'g');
     group.setAttribute('class', ['atlas-marker', kind, tone, dim].filter(Boolean).join(' '));
@@ -519,7 +547,7 @@ export function createAtlasMap(container, options = {}) {
       circle.setAttribute('r', '4.5');
       group.append(circle);
     }
-    if (label) drawLabelText(group, label, caption);
+    if (label) drawLabelText(group, label, caption, left);
     overlay.append(group);
   }
 
@@ -534,18 +562,20 @@ export function createAtlasMap(container, options = {}) {
     overlay.append(group);
   }
 
-  function drawLabelText(group, label, caption) {
+  function drawLabelText(group, label, caption, left) {
     const text = document.createElementNS(SVG_NS, 'text');
     text.setAttribute('class', 'atlas-label');
-    text.setAttribute('x', '8');
+    text.setAttribute('x', left ? '-8' : '8');
+    if (left) text.setAttribute('text-anchor', 'end');
     text.setAttribute('y', '4');
     text.textContent = label;
     group.append(text);
     if (caption) {
       const sub = document.createElementNS(SVG_NS, 'text');
       sub.setAttribute('class', 'atlas-marker-caption');
-      sub.setAttribute('x', '8');
-      sub.setAttribute('y', '18');
+      sub.setAttribute('x', left ? '-8' : '8');
+      if (left) sub.setAttribute('text-anchor', 'end');
+      sub.setAttribute('y', '24');
       sub.textContent = caption;
       group.append(sub);
     }
@@ -725,8 +755,8 @@ function clipPolylineParts(parts, fraction) {
 }
 
 function wrapDelta(delta) {
-  let value = delta;
-  while (value > 180) value -= 360;
-  while (value < -180) value += 360;
+  const value = delta % 360;
+  if (value > 180) return value - 360;
+  if (value < -180) return value + 360;
   return value;
 }

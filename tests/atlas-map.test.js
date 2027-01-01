@@ -10,6 +10,16 @@ import { cameraViewBox, createAtlasMap, geometryToPath, projectMercator, project
 const root = fileURLToPath(new URL('..', import.meta.url));
 const assetPath = join(root, 'assets/world-110m.json');
 const MAX_BYTES = 300 * 1024;
+const route = {
+  mode: 'route',
+  waypoints: [
+    { name: '伦敦', coord: [-0.13, 51.51], kind: 'stop' },
+    { name: '美国（示意）', coord: [-98, 39], kind: 'passage' },
+    { name: '澳门', coord: [113.54, 22.2], kind: 'stop' },
+    { name: '广州', coord: [113.26, 23.13], kind: 'stop' },
+    { name: '马六甲', coord: [102.25, 2.19], kind: 'extension', caption: '后续延伸：马六甲印经' },
+  ],
+};
 
 function walkRings(geometry, visit) {
   if (!geometry) return;
@@ -83,28 +93,27 @@ test('镜头 viewBox 按 zoom 对半缩小，中心落在视口中央', () => {
 });
 
 test('through 只揭示到该站及之前路段，延伸段单独成类', () => {
-  const geo = JSON.parse(readFileSync(join(root, 'content/church/1807-morrison-canton/geo.json'), 'utf8'));
-  const first = sliceRoute(geo.waypoints, 0);
+  const first = sliceRoute(route.waypoints, 0);
   assert.equal(first.through, 0);
   assert.deepEqual(first.waypoints.map(item => item.name), ['伦敦']);
   assert.equal(first.segments.length, 0);
 
-  const passage = sliceRoute(geo.waypoints, 1);
+  const passage = sliceRoute(route.waypoints, 1);
   assert.equal(passage.segments.length, 1);
   assert.equal(passage.segments[0].kind, 'passage');
-  assert.equal(passage.segments[0].to.name, '取道美国转船（示意）');
+  assert.equal(passage.segments[0].to.name, '美国（示意）');
 
-  const beforeExtension = sliceRoute(geo.waypoints, 3);
+  const beforeExtension = sliceRoute(route.waypoints, 3);
   assert.equal(beforeExtension.waypoints.length, 4);
   assert.ok(beforeExtension.segments.every(segment => segment.kind !== 'extension'));
 
-  const full = sliceRoute(geo.waypoints, 99);
+  const full = sliceRoute(route.waypoints, 99);
   assert.equal(full.through, 4);
   assert.equal(full.segments.at(-1).kind, 'extension');
   assert.equal(full.segments.at(-1).to.name, '马六甲');
 });
 
-test('马六甲 SVG 延伸副标与窄屏隐藏的地图浮层使用独立样式', t => {
+function renderMap(t, camera) {
   function element() {
     return {
       children: [],
@@ -117,27 +126,53 @@ test('马六甲 SVG 延伸副标与窄屏隐藏的地图浮层使用独立样式
   const container = element();
   globalThis.document = { createElement: element, createElementNS: element, getElementById: () => ({}) };
   t.after(() => { delete globalThis.document; });
-  const map = createAtlasMap(container, { autoload: false });
-  const geo = JSON.parse(readFileSync(join(root, 'content/church/1807-morrison-canton/geo.json'), 'utf8'));
-  map.setEvents([{ geo }]);
+  const map = createAtlasMap(container, { autoload: false, camera });
   const overlay = container.children[0].children.find(node => node.class === 'atlas-map-overlay');
+  return { map, overlay };
+}
+
+test('太平洋镜头同时显示美国和澳门，反经线两侧航段在画面内接续', t => {
+  const { map, overlay } = renderMap(t, { center: [-172.23, 30.6], zoom: 1.25 });
+  map.setEvents([{ geo: { mode: 'route', waypoints: route.waypoints.slice(1, 3) } }]);
+  const markers = overlay.children.filter(node => node.class.startsWith('atlas-marker'));
+  assert.equal(markers.length, 2);
+  for (const marker of markers) {
+    const x = Number(marker.transform.match(/translate\((\S+)/)[1]);
+    assert.ok(x > 0 && x < 390, marker.transform);
+  }
+  const lines = overlay.children.filter(node => node.class.startsWith('atlas-route'));
+  assert.equal(lines[0].points.split(' ').at(-1), lines[1].points.split(' ')[0]);
+});
+
+test('窄屏相邻站点分侧标注，广州和澳门的地名不叠写', t => {
+  const { map, overlay } = renderMap(t, { center: [108, 13], zoom: 3.4 });
+  map.setEvents([{ geo: route }]);
+  const labels = overlay.children.flatMap(node => node.children).filter(node => node.class === 'atlas-label');
+  const canton = labels.find(node => node.textContent === '广州');
+  const macau = labels.find(node => node.textContent === '澳门');
+  assert.equal(canton['text-anchor'], 'end');
+  assert.ok(Number(canton.x) < 0 && Number(macau.x) > 0);
+});
+
+test('马六甲 SVG 延伸副标与窄屏隐藏的地图浮层使用独立样式', t => {
+  const { map, overlay } = renderMap(t, { center: [108, 13], zoom: 4 });
+  map.setEvents([{ geo: route }]);
   const marker = overlay.children.find(node => node.class === 'atlas-marker extension');
-  const caption = marker.children.find(node => node.textContent === '后续延伸：1823 年印经');
+  const caption = marker.children.find(node => node.textContent === '后续延伸：马六甲印经');
   assert.equal(caption.class, 'atlas-marker-caption');
   assert.match(readFileSync(join(root, 'atlas-map.css'), 'utf8'), /\.atlas-marker-caption\b/);
   assert.doesNotMatch(readFileSync(join(root, 'atlas.css'), 'utf8'), /\.atlas-marker-caption\b/);
 });
 
 test('跨洋航线在反经线断开，大西洋段不绕到亚洲', () => {
-  const geo = JSON.parse(readFileSync(join(root, 'content/church/1807-morrison-canton/geo.json'), 'utf8'));
-  const pacific = traceRoute([geo.waypoints[1], geo.waypoints[2]]);
+  const pacific = traceRoute([route.waypoints[1], route.waypoints[2]]);
   assert.ok(pacific.length >= 2, '美国到澳门应在反经线处拆开');
   assert.ok(pacific.some(part => part.line.some(coord => coord[0] > 150 || coord[0] < -150)));
   assert.ok(pacific.every(part => part.line.every(coord => coord[0] <= -90 || coord[0] >= 90)));
-  const atlantic = traceRoute([geo.waypoints[0], geo.waypoints[1]]);
+  const atlantic = traceRoute([route.waypoints[0], route.waypoints[1]]);
   assert.equal(atlantic.length, 1);
   assert.ok(atlantic[0].line.every(coord => coord[0] <= 5 && coord[0] >= -110));
-  for (const part of traceRoute(geo.waypoints)) {
+  for (const part of traceRoute(route.waypoints)) {
     for (let i = 1; i < part.line.length; i++) {
       assert.ok(Math.abs(part.line[i][0] - part.line[i - 1][0]) <= 180);
     }
@@ -162,7 +197,7 @@ test('底图路径裁掉极地并避开反经线横穿', () => {
 test('构建把世界底图、地图模块和视图开关复制进 dist', t => {
   const dir = mkdtempSync(join(tmpdir(), 'atlas-map-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const name of ['scripts', 'content', 'assets', 'index.html', 'timeline.css', 'timeline.js', 'atlas-map.css', 'atlas-map.js', 'atlas.css', 'atlas.js', 'article.js', 'site.js', 'view-switch.js', 'site.json']) {
+  for (const name of ['scripts', 'content', 'assets', 'index.html', 'timeline.css', 'timeline.js', 'atlas-map.css', 'atlas-map.js', 'atlas.css', 'atlas.js', 'article.js', 'site.js', 'view-switch.js', 'site.json', 'places.json']) {
     cpSync(join(root, name), join(dir, name), { recursive: true });
   }
   const result = spawnSync(process.execPath, ['scripts/build.js'], { cwd: dir, encoding: 'utf8' });

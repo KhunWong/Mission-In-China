@@ -530,11 +530,11 @@ function initAtlas(manifest, articleController) {
   events = (manifest.events || []).slice().sort(function (a, b) {
     return a.year - b.year || a.title.localeCompare(b.title, 'zh-CN');
   });
+  // 让 focusEvent 只画当前事件，避免不同时代的同址地名（如南京和天京）叠在一起。
   atlas = createAtlasMap(stageEl, {
     baseUrl: 'assets/world-110m.json',
     transitionMs: 520,
   });
-  atlas.setEvents(events);
   renderList();
 
   var initial = nearestToInitialYear(manifest.meta && manifest.meta.initialYear != null ? manifest.meta.initialYear : 1807);

@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildTimelineManifest } from '../scripts/catalog.js';
+import { buildTimelineManifest, createPlaceIndex } from '../scripts/catalog.js';
 
 const siteMeta = {
   title: '福音入华',
@@ -157,125 +157,151 @@ test('没有文章文件的目录不进清单；无正文 hasBody 为假，有�
   );
 });
 
-function buildWithGeo(geoJson) {
-  const record = entry('church', '635-jingjiao-changan', {
-    title: '景教传入长安', year: '635', description: '景教传入唐代中国。', category: '基督教在华',
-  });
-  return buildTimelineManifest({ siteMeta, entries: [{ ...record, geoJson }] });
-}
+test('地名索引自动补齐行政后缀，完整地名和别名均指向原词条', () => {
+  const province = { name: '广东', coord: [113.5, 23.5], zoom: 5 };
+  const city = { name: '广州', coord: [113.26, 23.13], aliases: ['羊城'] };
+  const prefecture = { name: '大理', coord: [100.27, 25.61], suffix: '白族自治州' };
+  const index = createPlaceIndex({ provinces: [province], prefectures: [city, prefecture] });
+  assert.deepEqual(index.get('广东省'), province);
+  assert.deepEqual(index.get('广州市'), city);
+  assert.deepEqual(index.get('羊城'), city);
+  assert.deepEqual(index.get('大理白族自治州'), prefecture);
+  assert.equal(index.get('广东市'), undefined);
+});
+
+test('地名索引拒绝非法坐标、缩放、空名称及主名、别名或行政全称冲突', () => {
+  const place = { name: '西安', aliases: ['长安'], coord: [108.94, 34.26] };
+  for (const coord of [null, [], [1], [1, 2, 3], ['1', 2], [NaN, 30], [0, Infinity], [-181, 0], [181, 0], [0, 91], [0, -91]]) {
+    assert.throws(() => createPlaceIndex({ prefectures: [{ ...place, coord }] }), /西安.*坐标/);
+  }
+  for (const zoom of ['2', 0, 13, NaN]) {
+    assert.throws(() => createPlaceIndex({ prefectures: [{ ...place, zoom }] }), /zoom/);
+  }
+  for (const fields of [{ name: ' ' }, { aliases: '长安' }, { aliases: [''] }, { aliases: ['长安', '长安'] }, { suffix: 1 }]) {
+    assert.throws(() => createPlaceIndex({ prefectures: [{ ...place, ...fields }] }), /places.json/);
+  }
+  for (const name of ['西安', '西安市', '长安']) {
+    const other = { name: '其他', aliases: [name], coord: [1, 2] };
+    assert.throws(() => createPlaceIndex({ prefectures: [place], localities: [other] }), /重复/);
+    assert.throws(() => createPlaceIndex({ prefectures: [place, { ...other, name, aliases: [] }] }), /重复/);
+  }
+});
 
 const point = { mode: 'point', place: '长安', coord: [108.94, 34.26] };
 
-test('point 的经纬度、注记、依据与镜头原样进入清单', () => {
-  const geo = {
-    ...point,
-    note: '坐标为近似示意。',
-    sourceBasis: '事件标题指明长安。',
-    camera: { center: [109, 34], zoom: 3.5 },
-  };
-  const result = buildWithGeo(JSON.stringify(geo));
-  assert.equal(result.ok, true);
-  assert.deepEqual(result.manifest.events[0].geo, geo);
+const placeIndex = createPlaceIndex({
+  prefectures: [{ name: '西安', aliases: ['长安'], coord: point.coord }, { name: '广州', coord: [113.26, 23.13] }],
+  countries: [{ name: '美国', coord: [-98, 39], zoom: 3 }],
+  provinces: [{ name: '澳门', coord: [113.54, 22.2] }],
 });
 
-test('geo.json 非法 JSON、非对象、缺失或未知 mode 均返回带事件路径的错误', () => {
-  for (const text of ['', '{']) {
-    assert.deepEqual(buildWithGeo(text), {
-      ok: false, errors: ['church/635-jingjiao-changan: geo.json 不是合法 JSON'],
-    });
-  }
-  for (const text of ['null', '[]', '{}', '{"mode":"city"}']) {
-    assert.deepEqual(buildWithGeo(text), {
-      ok: false, errors: ['church/635-jingjiao-changan: geo.json 的 mode 必须是 point / region / route'],
-    });
-  }
-});
-
-function assertGeoError(geo, field) {
-  const text = JSON.stringify(geo);
-  const result = buildWithGeo(text);
-  assert.equal(result.ok, false, text);
-  assert.ok(result.errors.some(message => message.startsWith('church/635-jingjiao-changan: geo.json')
-    && message.includes(field)), `${text}: ${result.errors}`);
+function buildAt(location) {
+  const record = entry('church', '635-jingjiao-changan', {
+    title: '景教传入长安', year: '635', description: '景教传入唐代中国。', category: '基督教在华', location,
+  });
+  return buildTimelineManifest({ siteMeta, placeIndex, entries: [record] });
 }
 
-test('point 严格校验非空地名、[lng, lat]、公共字段和镜头，不接受其他字段', () => {
-  for (const coord of [[181, 0], [-181, 0], [0, 91], [0, -91], ['1', 2], [1], [1, 2, 3], null, undefined]) {
-    assert.deepEqual(buildWithGeo(JSON.stringify({ ...point, coord })), {
-      ok: false, errors: ['church/635-jingjiao-changan: geo.json 坐标必须是合法的 [lng, lat]'],
-    });
-  }
-  for (const [fields, field] of [
-    [{ place: undefined }, 'place'], [{ place: '  ' }, 'place'], [{ place: 42 }, 'place'],
-    [{ note: null }, 'note'], [{ sourceBasis: [] }, 'sourceBasis'],
-    [{ camera: null }, 'camera'], [{ camera: { zoom: 1 } }, '[lng, lat]'],
-    [{ camera: { center: [0, 91], zoom: 1 } }, '[lng, lat]'],
-    [{ camera: { center: [0, 0], zoom: 1, tilt: 2 } }, 'tilt'],
-    [{ bbox: [0, 0, 1, 1] }, 'bbox'], [{ typo: true }, 'typo'],
-  ]) {
-    assertGeoError({ ...point, ...fields }, field);
-  }
-  for (const zoom of [0, 13, '2', undefined]) {
-    assertGeoError({ ...point, camera: { center: [0, 0], zoom } }, 'zoom');
-  }
+function buildRoute(route, location = '') {
+  const record = entry('church', '1807-morrison-canton', {
+    title: '马礼逊抵达广州', year: '1807', description: '马礼逊来华。', category: '新教历史', location, route,
+  });
+  return buildTimelineManifest({ siteMeta, placeIndex, entries: [record] });
+}
+
+test('单行 route 混用两种箭头，保留古名和示意标记，不生成分幕', () => {
+  const result = buildRoute('长安 -> 美国（示意）→ 广州市(延伸)');
+  assert.equal(result.ok, true, result.errors?.join('\n'));
+  const { geo } = result.manifest.events[0];
+  assert.equal(geo.mode, 'route');
+  assert.deepEqual(geo.waypoints, [
+    { name: '长安', coord: [108.94, 34.26], kind: 'stop' },
+    { name: '美国（示意）', coord: [-98, 39], kind: 'passage' },
+    { name: '广州市', coord: [113.26, 23.13], kind: 'extension', caption: '后续延伸：广州市' },
+  ]);
+  assert.equal(Object.hasOwn(geo, 'acts'), false);
+  assert.match(geo.note, /示意.*不指具体地点.*后续延伸.*不属于主行程/);
+  assert.match(geo.sourceBasis, /地名词典/);
 });
 
-test('region 保留合法边界，拒绝空标签、越界、倒置或退化的 bbox', () => {
-  const region = { mode: 'region', label: '全球', bbox: [-180, -90, 180, 90] };
-  const result = buildWithGeo(JSON.stringify(region));
-  assert.equal(result.ok, true);
-  assert.deepEqual(result.manifest.events[0].geo, region);
-  assertGeoError({ ...region, label: ' ' }, 'label');
-  for (const bbox of [undefined, [0, 1], [0, 1, 2, 3, 4], ['0', 1, 2, 3], [-181, 0, 1, 1],
-    [0, 0, 1, 91], [2, 0, 1, 1], [0, 2, 1, 1], [1, 0, 1, 1], [0, 1, 1, 1]]) {
-    assertGeoError({ ...region, bbox }, 'bbox');
-  }
-});
-
-const start = { name: '起点', coord: [-180, -90] };
-const passage = { name: '中转', coord: [180, 90], kind: 'passage', caption: '示意' };
-const route = { mode: 'route', waypoints: [start, passage] };
-
-test('route 至少两站，校验每站的字段，只有省略 kind 时才默认 stop', () => {
-  const result = buildWithGeo(JSON.stringify(route));
+test('location 生成单点，保留作者写的古名或行政全称，仅在词条指定缩放时设置镜头', () => {
+  const result = buildAt('长安');
   assert.equal(result.ok, true);
   assert.deepEqual(result.manifest.events[0].geo, {
-    mode: 'route', waypoints: [{ ...start, kind: 'stop' }, passage],
+    ...point, note: '坐标为近似示意。', sourceBasis: '依据事件记录地点「长安」按内置地名词典标注。',
   });
-  for (const waypoints of [undefined, {}, [], [start], [start, null]]) {
-    assertGeoError({ ...route, waypoints }, 'waypoints');
-  }
-  for (const [fields, field] of [
-    [{ name: undefined }, 'name'], [{ name: ' ' }, 'name'], [{ coord: [91, 180] }, '[lng, lat]'],
-    [{ kind: 'transfer' }, 'kind'], [{ kind: null }, 'kind'], [{ caption: 1 }, 'caption'], [{ extra: '' }, 'extra'],
-  ]) {
-    assertGeoError({ ...route, waypoints: [start, { ...passage, ...fields }] }, field);
+  const city = buildAt('广州市').manifest.events[0].geo;
+  assert.equal(city.place, '广州市');
+  assert.deepEqual(city.coord, [113.26, 23.13]);
+  assert.deepEqual(buildAt('美国').manifest.events[0].geo.camera, { center: [-98, 39], zoom: 3 });
+});
+
+test('留空的 location 和省略一样，不增加清单字段', () => {
+  const record = entry('church', '635-jingjiao-changan', {
+    title: '景教传入长安', year: '635', description: '景教传入唐代中国。', category: '基督教在华',
+  });
+  const original = buildTimelineManifest({ siteMeta, entries: [record] });
+  for (const line of ['location:', 'location: ', 'location: "  "']) {
+    const markdown = record.markdown.replace('\n---', `\n${line}\n---`);
+    assert.deepEqual(buildTimelineManifest({ siteMeta, placeIndex, entries: [{ ...record, markdown }] }), original);
   }
 });
 
-test('route 分幕保留说明和镜头，through 是从 0 起、允许相等但不能回退的站点索引', () => {
-  const first = { title: '出发', through: 0, camera: { center: [1, 2], zoom: 1 } };
-  const last = { title: '后续延伸', through: 1, caption: '印经', camera: { center: [3, 4], zoom: 12 } };
-  const geo = {
-    mode: 'route',
-    waypoints: [{ ...start, kind: 'stop' }, { name: '延伸', coord: [3, 4], kind: 'extension' }],
-    acts: [first, { title: '回望', through: 0 }, last],
-  };
-  const result = buildWithGeo(JSON.stringify(geo));
-  assert.equal(result.ok, true);
-  assert.deepEqual(result.manifest.events[0].geo, geo);
-  for (const acts of [null, {}, [], [null]]) assertGeoError({ ...route, acts }, 'acts');
-  for (const through of [undefined, -1, 2, 0.5, '1']) {
-    assertGeoError({ ...route, acts: [{ ...first, through }] }, 'through');
-  }
-  assertGeoError({ ...route, acts: [last, first] }, 'through');
-  for (const [fields, field] of [
-    [{ title: ' ' }, 'title'], [{ caption: false }, 'caption'], [{ typo: 1 }, 'typo'],
-    [{ camera: { center: [181, 0], zoom: 2 } }, '[lng, lat]'],
-    [{ camera: { center: [1, 2], zoom: 13 } }, 'zoom'],
-    [{ camera: { ...first.camera, tilt: 1 } }, 'tilt'],
+test('多行 route 只写站名不分幕；任一站写标题或说明即每站一幕', () => {
+  const bare = buildRoute('\n  - 长安\n  - 广州');
+  assert.equal(bare.ok, true, bare.errors?.join('\n'));
+  const geo = bare.manifest.events[0].geo;
+  assert.equal(Object.hasOwn(geo, 'acts'), false);
+  assert.doesNotMatch(geo.note, /不指具体地点|后续延伸/);
+  const result = buildRoute(`
+  - 长安
+  - 美国(示意) ｜ ｜ 只指国家。
+  - 广州（延伸） | 后续延伸：印经`);
+  assert.equal(result.ok, true, result.errors?.join('\n'));
+  const { waypoints, acts } = result.manifest.events[0].geo;
+  assert.deepEqual(waypoints.map(p => p.kind), ['stop', 'passage', 'extension']);
+  assert.equal(waypoints[2].caption, '后续延伸：印经');
+  assert.deepEqual(acts.map(({ title, through, caption }) => [title, through, caption]), [
+    ['长安', 0, undefined], ['美国(示意)', 1, '只指国家。'], ['后续延伸：印经', 2, undefined],
+  ]);
+  assert.equal(buildRoute('\n  - 长安\n  - 广州 || 抵达').manifest.events[0].geo.acts[1].title, '广州');
+});
+
+test('分幕镜头采用起点缩放，随后只框相邻站，跨反经线聚焦太平洋，近邻不过度放大', () => {
+  const result = buildRoute(`
+  - 美国（示意） | 转船
+  - 澳门 | 抵达
+  - 广州 | 进城`);
+  assert.equal(result.ok, true, result.errors?.join('\n'));
+  const [start, pacific, nearby] = result.manifest.events[0].geo.acts.map(act => act.camera);
+  assert.deepEqual(start, { center: [-98, 39], zoom: 3 });
+  assert.ok(Math.abs(pacific.center[0] + 172.23) < 0.01);
+  assert.ok(pacific.center[1] > 22 && pacific.center[1] < 39);
+  assert.ok(pacific.zoom >= 1 && pacific.zoom < 2);
+  assert.ok(Math.abs(nearby.center[0] - 113.4) < 0.01);
+  assert.ok(nearby.zoom > 5 && nearby.zoom <= 6);
+  const reverse = buildRoute('\n  - 澳门 | 启程\n  - 美国').manifest.events[0].geo.acts;
+  assert.deepEqual(reverse[0].camera, { center: [113.54, 22.2], zoom: 4 });
+  assert.ok(Math.abs(reverse[1].camera.center[0] + 172.23) < 0.01);
+});
+
+test('location 与 route 互斥，拒绝未知地点、缺站、空地名、过多分段与游离列表行', () => {
+  assert.deepEqual(buildAt('长按'), {
+    ok: false, errors: ['church/635-jingjiao-changan: 未找到地点「长按」，请检查地名拼写或在 places.json 中补充该地点'],
+  });
+  assert.match(buildRoute('长安 → 广州', '广州').errors[0], /已填写 route 时无需重复填写 location/);
+  for (const [route, error] of [
+    ['长安 -> 火星（示意）', /未找到地点「火星」.*places\.json/],
+    ['\n  - 长安\n  - 广洲 | 抵达', /未找到地点「广洲」/],
+    ['', /至少.*2.*站/], ['长安', /至少.*2.*站/], ['\n  - 广州', /至少.*2.*站/],
+    ['广州 → → 长安', /第 2 站.*地名/], ['\n  - 长安\n  - （延伸） | 印经', /第 2 站.*地名/],
+    ['\n  - 广州 | 题 | 文 | 多余\n  - 长安', /第 1 站.*3 段/],
+    ['长安 -> 广州\n  - 美国', /无法解析/],
   ]) {
-    assertGeoError({ ...route, acts: [{ ...first, ...fields }] }, field);
+    const result = buildRoute(route);
+    assert.equal(result.ok, false, route);
+    assert.match(result.errors[0], /^church\/1807-morrison-canton:/);
+    assert.match(result.errors[0], error);
   }
 });
 
@@ -296,14 +322,26 @@ function runBuild(cwd) {
   return spawnSync(process.execPath, ['scripts/build.js'], { cwd, encoding: 'utf8' });
 }
 
-test('构建汇总多个目录的 geo.json 错误并以非零状态退出', t => {
+test('构建校验未被引用的词条，非法坐标也会阻止发布', t => {
   const dir = buildFixture(t);
-  writeFileSync(join(dir, 'content/church/635-jingjiao-changan/geo.json'), '{');
-  writeFileSync(join(dir, 'content/china/1842-nanjing-treaty/geo.json'), '{}');
+  const file = join(dir, 'places.json');
+  const data = JSON.parse(readFileSync(file, 'utf8'));
+  data.localities.push({ name: '错位', coord: [0, 91] });
+  writeFileSync(file, JSON.stringify(data));
   const result = runBuild(dir);
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /church\/635-jingjiao-changan: geo\.json 不是合法 JSON/);
-  assert.match(result.stderr, /china\/1842-nanjing-treaty: geo\.json 的 mode 必须是 point \/ region \/ route/);
+  assert.match(result.stderr, /places\.json.*错位.*坐标/);
+});
+
+test('构建汇总多个目录的地名和路线错误并以非零状态退出', t => {
+  const dir = buildFixture(t);
+  for (const [name, field] of [['church/635-jingjiao-changan', 'route: 长安'], ['china/1842-nanjing-treaty', 'location: 南景']]) {
+    writeFileSync(join(dir, 'content', name, 'index.md'), `---\ntitle: 示例\nyear: 635\ndescription: 示例\ncategory: 示例\n${field}\n---\n`);
+  }
+  const result = runBuild(dir);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /church\/635-jingjiao-changan: route.*至少.*2.*站/);
+  assert.match(result.stderr, /china\/1842-nanjing-treaty: 未找到地点「南景」/);
 });
 
 test('构建将根目录 assets/ 及其子目录原样复制到 dist/', t => {
@@ -315,24 +353,36 @@ test('构建将根目录 assets/ 及其子目录原样复制到 dist/', t => {
   assert.equal(readFileSync(join(dir, 'dist/assets/maps/world.json'), 'utf8'), '{}');
 });
 
-test('没有 assets/ 也能构建仓内 23 条事件，只有四个城市和马礼逊行程含 geo', t => {
+test('真实构建 23 条事件：两轨共 5 条分幕路线、2 个单点、16 条无地点，不发布词典或事件旁文件', t => {
   const dir = buildFixture(t);
   const result = runBuild(dir);
   assert.equal(result.status, 0, result.stderr);
   const { events } = JSON.parse(readFileSync(join(dir, 'dist/timeline-manifest.json'), 'utf8'));
   assert.equal(events.length, 23);
-  const located = events.filter(event => Object.hasOwn(event, 'geo'));
-  assert.deepEqual(located.map(({ collection, slug, geo }) => [`${collection}/${slug}`, geo.mode, geo.place]), [
-    ['church/635-jingjiao-changan', 'point', '长安'],
-    ['church/1294-franciscans-dadu', 'point', '大都'],
-    ['church/1600-ricci-beijing', 'point', '北京'],
-    ['church/1807-morrison-canton', 'route', undefined],
-    ['china/1842-nanjing-treaty', 'point', '南京'],
+  const unlocated = events.filter(event => !Object.hasOwn(event, 'geo'));
+  assert.equal(unlocated.length, 16);
+  assert.ok(unlocated.every(event => Object.keys(event).length === 9));
+  assert.equal(existsSync(join(dir, 'dist/places.json')), false);
+  for (const { path } of events) {
+    assert.ok(!readdirSync(join(dir, 'dist', path, '..')).some(file => file.endsWith('.json')), path);
+  }
+  const points = events.filter(event => event.geo?.mode === 'point');
+  assert.deepEqual(points.map(({ year, geo }) => [year, geo.place, geo.coord]), [
+    [1294, '大都', [116.41, 39.9]], [1842, '南京', [118.8, 32.06]],
   ]);
-  const { waypoints, acts } = located.find(event => event.geo.mode === 'route').geo;
-  assert.deepEqual(waypoints.map(({ name, kind }) => [name, kind]), [
-    ['伦敦', 'stop'], ['取道美国转船（示意）', 'passage'], ['澳门', 'stop'], ['广州', 'stop'], ['马六甲', 'extension'],
+  const routes = events.filter(event => event.geo?.mode === 'route');
+  assert.deepEqual(routes.map(({ collection, year, geo }) => [collection, year, geo.waypoints.map(p => p.name)]), [
+    ['church', 635, ['叙利亚（示意）', '长安']],
+    ['church', 1600, ['澳门', '肇庆', '南京', '北京']],
+    ['church', 1807, ['伦敦', '美国（示意）', '澳门', '广州', '马六甲']],
+    ['china', 1853, ['金田', '广西永安', '武昌', '天京']],
+    ['church', 1865, ['布莱顿', '上海', '杭州']],
   ]);
-  assert.deepEqual(acts.map(act => act.through), [0, 1, 2, 3, 4]);
-  assert.match(acts.at(-1).title, /后续延伸/);
+  for (const { geo } of routes) {
+    assert.deepEqual(geo.acts.map(act => act.through), geo.waypoints.map((_, i) => i));
+    assert.ok(geo.acts.every(act => act.title && act.caption && act.camera.zoom >= 1 && act.camera.zoom <= 6));
+  }
+  assert.equal(routes[0].geo.waypoints[0].kind, 'passage');
+  assert.equal(routes[0].geo.acts[0].camera.zoom, 4.8);
+  assert.deepEqual(routes[3].geo.waypoints[1].coord, [110.52, 24.2]);
 });

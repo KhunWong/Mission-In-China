@@ -1,21 +1,54 @@
 // 内容目录 seam：吃下两个内容库的记录与站点元数据，吐出时间线清单或校验错误列表。
 // 本模块不做磁盘 IO；读盘在 scripts/build.js。
 
+import { fitCamera } from '../atlas-map.js';
+
 const SLUG_PATTERN = /^\d{3,4}-[a-z0-9]+(-[a-z0-9]+)*$/;
-const FIELD_KEYS = ['title', 'year', 'description', 'category'];
+const REQUIRED_KEYS = ['title', 'year', 'description', 'category'];
+const ALLOWED_KEYS = [...REQUIRED_KEYS, 'location', 'route'];
 
 // 轨道由内容库推出；category 由各条记录的 frontmatter 自定。
 const COLLECTIONS = {
-  china: { side: 'top', keys: FIELD_KEYS },
-  church: { side: 'bottom', keys: FIELD_KEYS },
+  china: { side: 'top' },
+  church: { side: 'bottom' },
 };
 
-export function buildTimelineManifest({ entries, siteMeta }) {
+// 只在构建时展开行政全称，避免把「吉林市」等同名地点误当成省份。
+const DEFAULT_SUFFIX = { provinces: '省', prefectures: '市', localities: '', countries: '', worldCities: '' };
+
+export function createPlaceIndex(placesData) {
+  const index = new Map();
+  const fail = message => { throw new Error(`places.json: ${message}`); };
+  checkObject(placesData, '词典', Object.keys(DEFAULT_SUFFIX), fail);
+  for (const [group, places] of Object.entries(placesData)) {
+    if (!Array.isArray(places)) fail(`${group} 必须是数组`);
+    for (const [i, place] of places.entries()) {
+      const report = message => fail(`${group}[${i}] ${place?.name ?? ''} ${message}`);
+      checkObject(place, '地点', ['name', 'coord', 'aliases', 'suffix', 'zoom'], report);
+      checkCoord(place.coord, report);
+      if (place.zoom !== undefined) checkZoom(place.zoom, 'zoom', report);
+      const { name, aliases = [], suffix = DEFAULT_SUFFIX[group] } = place;
+      if (!nonEmptyString(name)) report('name 必须是非空字符串');
+      if (!Array.isArray(aliases)) report('aliases 必须是数组');
+      if (typeof suffix !== 'string' || suffix.trim() !== suffix) report('suffix 必须是行政后缀字符串');
+      const names = [name, ...aliases];
+      if (suffix) names.push(name + suffix);
+      for (const key of names) {
+        if (!nonEmptyString(key) || key.trim() !== key) report('地名和别名必须是无首尾空格的非空字符串');
+        if (index.has(key)) report(`地名或别名「${key}」重复`);
+        index.set(key, place);
+      }
+    }
+  }
+  return index;
+}
+
+export function buildTimelineManifest({ entries, siteMeta, placeIndex }) {
   const errors = [];
   const events = [];
   for (const entry of entries) {
     if (entry.markdown == null) continue; // 没有文章文件的目录不进清单
-    const event = toEvent(entry, errors);
+    const event = toEvent(entry, placeIndex, errors);
     if (event) events.push(event);
   }
   if (errors.length > 0) return { ok: false, errors };
@@ -23,7 +56,7 @@ export function buildTimelineManifest({ entries, siteMeta }) {
   return { ok: true, manifest: { meta: siteMeta, events } };
 }
 
-function toEvent(entry, errors) {
+function toEvent(entry, placeIndex, errors) {
   const label = `${entry.collection}/${entry.slug}`;
   const errorCount = errors.length;
   const collection = COLLECTIONS[entry.collection];
@@ -44,15 +77,30 @@ function toEvent(entry, errors) {
     errors.push(`${label}: frontmatter 无法解析的行「${line}」`);
   }
   for (const key of Object.keys(fields)) {
-    if (!collection.keys.includes(key)) errors.push(`${label}: 不允许的字段 ${key}`);
+    if (!ALLOWED_KEYS.includes(key)) errors.push(`${label}: 不允许的字段 ${key}`);
   }
-  for (const key of collection.keys) {
+  for (const key of REQUIRED_KEYS) {
     if (!fields[key] || !fields[key].trim()) errors.push(`${label}: 缺少必填字段 ${key}`);
   }
   if (fields.year && !/^\d+$/.test(fields.year)) {
     errors.push(`${label}: year 必须是整数年份`);
   }
-  const geo = entry.geoJson == null ? null : parseGeo(entry.geoJson, label, errors);
+  const report = message => { errors.push(`${label}: ${message}`); };
+  const location = fields.location?.trim();
+  const lookup = name => {
+    const place = placeIndex?.get(name);
+    if (!place) report(`未找到地点「${name}」，请检查地名拼写或在 places.json 中补充该地点`);
+    return place;
+  };
+  let geo;
+  if (fields.route !== undefined && location) {
+    report('已填写 route 时无需重复填写 location');
+  } else if (fields.route !== undefined) {
+    geo = routeGeo(fields.route, lookup, report);
+  } else if (location) {
+    const place = lookup(location);
+    if (place) geo = pointGeo(location, place);
+  }
   if (errors.length > errorCount) return null;
   return {
     slug: entry.slug,
@@ -68,40 +116,51 @@ function toEvent(entry, errors) {
   };
 }
 
-const GEO_FIELDS = {
-  point: ['place', 'coord'],
-  region: ['label', 'bbox'],
-  route: ['waypoints', 'acts'],
-};
+function pointGeo(place, { coord, zoom }) {
+  return {
+    mode: 'point',
+    place,
+    coord,
+    note: '坐标为近似示意。',
+    sourceBasis: `依据事件记录地点「${place}」按内置地名词典标注。`,
+    ...(zoom !== undefined && { camera: { center: coord, zoom } }),
+  };
+}
 
-function parseGeo(text, label, errors) {
-  const report = message => errors.push(`${label}: geo.json ${message}`);
-  let geo;
-  try {
-    geo = JSON.parse(text);
-  } catch {
-    report('不是合法 JSON');
-    return null;
+function routeGeo(route, lookup, report) {
+  const rows = Array.isArray(route)
+    ? route.map(row => row.split(/[|｜]/).map(part => part.trim()))
+    : route.split(/->|→/).map(name => [name.trim()]);
+  if (rows.length < 2) return report('route 至少需要 2 个站点');
+
+  const waypoints = [];
+  const acts = [];
+  const hasActs = rows.some(([, title, caption]) => title || caption);
+  for (const [i, parts] of rows.entries()) {
+    if (parts.length > 3) return report(`route 第 ${i + 1} 站最多写 3 段：地名 | 幕标题 | 幕说明`);
+    const [label, title, caption] = parts;
+    const marker = label.match(/(?:（示意）|\(示意\)|（延伸）|\(延伸\))$/);
+    const name = marker ? label.slice(0, marker.index).trim() : label;
+    if (!name) return report(`route 第 ${i + 1} 站缺少地名`);
+    const place = lookup(name);
+    if (!place) continue;
+    const kind = marker ? (marker[0].includes('示意') ? 'passage' : 'extension') : 'stop';
+    const point = { name: kind === 'passage' ? label : name, coord: place.coord, kind };
+    if (kind === 'extension') point.caption = '后续延伸：' + (title || name).replace(/^后续延伸[：:]\s*/, '');
+    waypoints.push(point);
+    if (!hasActs) continue;
+    const camera = i === 0
+      ? { center: place.coord, zoom: place.zoom ?? 4 }
+      : fitCamera({ mode: 'route', waypoints: waypoints.slice(-2) });
+    acts.push({ title: title || point.name, through: i, ...(caption && { caption }), camera });
   }
-  if (typeof geo?.mode !== 'string' || !Object.hasOwn(GEO_FIELDS, geo.mode)) {
-    report('的 mode 必须是 point / region / route');
-    return null;
-  }
-  checkObject(geo, '', ['mode', 'note', 'sourceBasis', 'camera', ...GEO_FIELDS[geo.mode]], report);
-  for (const key of ['note', 'sourceBasis']) {
-    if (geo[key] !== undefined && typeof geo[key] !== 'string') report(`${key} 必须是字符串`);
-  }
-  checkCamera(geo.camera, 'camera', report);
-  if (geo.mode === 'point') {
-    if (!nonEmptyString(geo.place)) report('place 必须是非空字符串');
-    checkCoord(geo.coord, report);
-  } else if (geo.mode === 'region') {
-    if (!nonEmptyString(geo.label)) report('label 必须是非空字符串');
-    if (!validBbox(geo.bbox)) report('bbox 必须是合法的 [west, south, east, north]，且 west < east、south < north');
-  } else {
-    checkRoute(geo, report);
-  }
-  return geo;
+  let note = '坐标为近似示意，连线不代表实际路线。';
+  if (waypoints.some(point => point.kind === 'passage')) note += '「示意」仅标示大致区域，不指具体地点。';
+  if (waypoints.some(point => point.kind === 'extension')) note += '「后续延伸」不属于主行程。';
+  return {
+    mode: 'route', waypoints, ...(hasActs && { acts }), note,
+    sourceBasis: '依据事件记录路线按内置地名词典标注。',
+  };
 }
 
 function checkObject(value, name, keys, report) {
@@ -123,83 +182,45 @@ function validPosition(lng, lat) {
   return Number.isFinite(lng) && Math.abs(lng) <= 180 && Number.isFinite(lat) && Math.abs(lat) <= 90;
 }
 
-function validBbox(bbox) {
-  if (!Array.isArray(bbox) || bbox.length !== 4) return false;
-  const [west, south, east, north] = bbox;
-  return validPosition(west, south) && validPosition(east, north) && west < east && south < north;
-}
-
 function checkCoord(coord, report) {
   if (!Array.isArray(coord) || coord.length !== 2 || !validPosition(coord[0], coord[1])) {
     report('坐标必须是合法的 [lng, lat]');
   }
 }
 
-function checkCamera(camera, name, report) {
-  if (camera === undefined || !checkObject(camera, name, ['center', 'zoom'], report)) return;
-  checkCoord(camera.center, report);
-  if (!Number.isFinite(camera.zoom) || camera.zoom < 1 || camera.zoom > 12) {
-    report(`${name}.zoom 必须是 1 到 12 之间的数值`);
+function checkZoom(zoom, name, report) {
+  if (!Number.isFinite(zoom) || zoom < 1 || zoom > 12) {
+    report(`${name} 必须是 1 到 12 之间的数值`);
   }
 }
 
-function checkRoute({ waypoints, acts }, report) {
-  if (!Array.isArray(waypoints) || waypoints.length < 2) {
-    report('waypoints 必须是至少含 2 个站点的数组');
-    return;
-  }
-  for (const [i, point] of waypoints.entries()) {
-    const path = `waypoints[${i}]`;
-    if (!checkObject(point, path, ['name', 'coord', 'kind', 'caption'], report)) continue;
-    if (!nonEmptyString(point.name)) report(`${path}.name 必须是非空字符串`);
-    checkCoord(point.coord, report);
-    if (point.kind === undefined) point.kind = 'stop';
-    if (!['stop', 'passage', 'extension'].includes(point.kind)) {
-      report(`${path}.kind 必须是 stop / passage / extension`);
-    }
-    if (point.caption !== undefined && typeof point.caption !== 'string') report(`${path}.caption 必须是字符串`);
-  }
-
-  if (acts === undefined) return;
-  if (!Array.isArray(acts) || acts.length === 0) {
-    report('acts 必须是非空数组');
-    return;
-  }
-  let previous = 0;
-  for (const [i, act] of acts.entries()) {
-    const path = `acts[${i}]`;
-    if (!checkObject(act, path, ['title', 'caption', 'through', 'camera'], report)) continue;
-    if (!nonEmptyString(act.title)) report(`${path}.title 必须是非空字符串`);
-    if (act.caption !== undefined && typeof act.caption !== 'string') report(`${path}.caption 必须是字符串`);
-    checkCamera(act.camera, `${path}.camera`, report);
-    if (!Number.isInteger(act.through) || act.through < 0 || act.through >= waypoints.length) {
-      report(`${path}.through 必须是 0 到 ${waypoints.length - 1} 之间的整数`);
-    } else if (act.through < previous) {
-      report(`${path}.through 不能小于前一幕的站点索引`);
-    } else {
-      previous = act.through;
-    }
-  }
-}
-
-// 解析 frontmatter 的一个扁平子集：每行一个 `key: value`，值可加引号。
+// 每行一个 key: value，只有空的 route: 后面可以接站点列表。
 function parseMarkdown(markdown) {
   const match = markdown.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
   if (!match) return null;
-  const fields = {};
+  const fields = Object.create(null);
   const badLines = [];
+  let inRoute = false;
   for (const line of match[1].split('\n')) {
     if (!line.trim()) continue;
-    const separator = line.indexOf(': ');
-    if (separator <= 0) {
+    const item = line.match(/^\s*-\s+(.*)$/);
+    if (inRoute && item) {
+      fields.route.push(item[1]);
+      continue;
+    }
+    inRoute = false;
+    const field = line.match(/^([^:]+):(?: (.*))?$/);
+    if (!field || item || Object.hasOwn(fields, field[1].trim())) {
       badLines.push(line);
       continue;
     }
-    let value = line.slice(separator + 2).trim();
+    const key = field[1].trim();
+    let value = field[2]?.trim() ?? '';
     if (value.length >= 2 && value[0] === value[value.length - 1] && (value[0] === '"' || value[0] === "'")) {
       value = value.slice(1, -1);
     }
-    fields[line.slice(0, separator).trim()] = value;
+    inRoute = key === 'route' && !value;
+    fields[key] = inRoute ? [] : value;
   }
   return { fields, hasBody: match[2].trim().length > 0, badLines };
 }

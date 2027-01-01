@@ -1,8 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { join } from 'node:path';
+import { buildTimelineManifest, createPlaceIndex } from '../scripts/catalog.js';
 import {
   clampActIndex,
   createActState,
@@ -13,12 +12,17 @@ import {
 } from '../atlas.js';
 import { parseArticleHash } from '../article.js';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const morrisonGeo = JSON.parse(readFileSync(join(root, 'content/church/1807-morrison-canton/geo.json'), 'utf8'));
-const morrisonBody = readFileSync(join(root, 'content/church/1807-morrison-canton/index.md'), 'utf8');
+const slug = '1807-morrison-canton';
+const path = `content/church/${slug}/index.md`;
+const markdown = readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+const placeIndex = createPlaceIndex(JSON.parse(readFileSync(new URL('../places.json', import.meta.url), 'utf8')));
+const result = buildTimelineManifest({ entries: [{ collection: 'church', slug, path, markdown }], placeIndex });
+assert.equal(result.ok, true, result.errors?.join('\n'));
+const morrisonGeo = result.manifest.events[0].geo;
+const morrisonBody = markdown.split('\n---\n')[1];
 const ACT_COUNT = morrisonGeo.acts.length;
 const MORRISON = 'church/1807-morrison-canton';
-const OTHER = 'church/635-jingjiao-changan';
+const OTHER = 'church/1294-franciscans-dadu';
 
 test('幕索引边界钳制：越界、负数、非数字与空幕表都落到合法范围', () => {
   assert.equal(clampActIndex(-1, 5), 0);
@@ -93,34 +97,21 @@ test('eventKey 对缺失事件安全', () => {
   assert.equal(eventKey(null), '');
 });
 
-test('1807 geo.json 文案与正文一致：不虚构抵美月份或港口，1823 马六甲标为后续延伸', () => {
+test('1807 正文与五幕行程一致：不虚构抵美月份或港口，1823 马六甲标为后续延伸', () => {
   const geoText = JSON.stringify(morrisonGeo);
-  assert.equal(geoText.includes('2 月抵美'), false);
-  assert.equal(geoText.includes('二月'), false);
-  assert.equal(geoText.includes('波士顿'), false);
-  assert.equal(geoText.includes('纽约'), false);
-  assert.equal(geoText.includes('费城'), false);
-  assert.equal(geoText.includes('巴尔的摩'), false);
-  assert.equal(geoText.includes('查尔斯顿'), false);
-  assert.equal(geoText.includes('三叉戟号'), true);
-  for (const fact of ['1807 年 1 月', '5 月 12 日', '113 天', '9 月 4 日', '十三行区', '1823 年', '米怜']) {
-    assert.equal(geoText.includes(fact), true, 'geo.json 缺少正文事实：' + fact);
+  for (const text of [geoText, morrisonBody]) {
+    assert.doesNotMatch(text, /2 月抵美|二月|波士顿|纽约|费城|巴尔的摩|查尔斯顿/);
+    for (const fact of ['1807 年 1 月', '取道美国', '5 月 12 日', '三叉戟号', '113 天', '9 月 4 日', '十三行区', '1823 年', '米怜', '马六甲']) {
+      assert.ok(text.includes(fact), '缺少正文事实：' + fact);
+    }
   }
-  const extension = morrisonGeo.waypoints.find(item => item.kind === 'extension');
-  assert.equal(extension.name, '马六甲');
-  assert.match(extension.caption, /后续延伸/);
-  assert.match(morrisonGeo.note, /马六甲是后续印经地/);
-
-  // 正文里同样没有「2 月抵美」这类虚构表述，且「取道美国」不指具体港口。
-  assert.equal(morrisonBody.includes('2 月抵美'), false);
-
-  const throughs = morrisonGeo.acts.map(act => act.through);
-  assert.equal(throughs.length, ACT_COUNT);
-  for (let i = 0; i < throughs.length; i++) {
-    assert.ok(throughs[i] >= 0 && throughs[i] < morrisonGeo.waypoints.length);
-    if (i > 0) assert.ok(throughs[i] >= throughs[i - 1], 'through 必须单调不减');
-    assert.equal(typeof morrisonGeo.acts[i].title, 'string');
-    assert.ok(morrisonGeo.acts[i].title.length > 0);
-  }
-  assert.equal(morrisonGeo.waypoints[throughs.at(-1)].kind, 'extension');
+  const { acts, waypoints, note } = morrisonGeo;
+  assert.deepEqual(acts.map(act => act.through), [0, 1, 2, 3, 4]);
+  assert.deepEqual(acts.map(act => act.title), ['伦敦按立', '取道美国转船（示意）', '抵达澳门', '进入广州十三行区', '后续延伸：马六甲印经']);
+  assert.deepEqual(waypoints.map(point => point.kind), ['stop', 'passage', 'stop', 'stop', 'extension']);
+  assert.equal(waypoints[1].name, '美国（示意）');
+  assert.equal(waypoints[4].name, '马六甲');
+  assert.equal(waypoints[4].caption, '后续延伸：马六甲印经');
+  assert.match(acts[4].caption, /1823 年.*米怜.*马六甲/);
+  assert.match(note, /后续延伸.*不属于主行程/);
 });
