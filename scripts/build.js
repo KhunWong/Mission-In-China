@@ -3,11 +3,12 @@
 import { cpSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildTimelineManifest } from './catalog.js';
+import { buildTimelineManifest, createPlaceIndex } from './catalog.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const dist = join(root, 'dist');
 const siteMeta = JSON.parse(readFileSync(join(root, 'site.json'), 'utf8'));
+const placeIndex = createPlaceIndex(JSON.parse(readFileSync(join(root, 'places.json'), 'utf8')));
 
 const entries = [];
 for (const collection of ['china', 'church']) {
@@ -28,7 +29,7 @@ for (const collection of ['china', 'church']) {
   }
 }
 
-const result = buildTimelineManifest({ entries, siteMeta });
+const result = buildTimelineManifest({ entries, siteMeta, placeIndex });
 if (!result.ok) {
   console.error('内容库校验失败：');
   for (const message of result.errors) console.error(`  ${message}`);

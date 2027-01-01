@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildTimelineManifest } from '../scripts/catalog.js';
+import { buildTimelineManifest, createPlaceIndex } from '../scripts/catalog.js';
 
 const siteMeta = {
   title: '福音入华',
@@ -157,6 +157,36 @@ test('没有文章文件的目录不进清单；无正文 hasBody 为假，有�
   );
 });
 
+test('地名索引自动补齐行政后缀，完整地名和别名均指向原词条', () => {
+  const province = { name: '广东', coord: [113.5, 23.5], zoom: 5 };
+  const city = { name: '广州', coord: [113.26, 23.13], aliases: ['羊城'] };
+  const prefecture = { name: '大理', coord: [100.27, 25.61], suffix: '白族自治州' };
+  const index = createPlaceIndex({ provinces: [province], prefectures: [city, prefecture] });
+  assert.deepEqual(index.get('广东省'), province);
+  assert.deepEqual(index.get('广州市'), city);
+  assert.deepEqual(index.get('羊城'), city);
+  assert.deepEqual(index.get('大理白族自治州'), prefecture);
+  assert.equal(index.get('广东市'), undefined);
+});
+
+test('地名索引拒绝非法坐标、缩放、空名称及主名、别名或行政全称冲突', () => {
+  const place = { name: '西安', aliases: ['长安'], coord: [108.94, 34.26] };
+  for (const coord of [null, [], [1], [1, 2, 3], ['1', 2], [NaN, 30], [0, Infinity], [-181, 0], [181, 0], [0, 91], [0, -91]]) {
+    assert.throws(() => createPlaceIndex({ prefectures: [{ ...place, coord }] }), /西安.*坐标/);
+  }
+  for (const zoom of ['2', 0, 13, NaN]) {
+    assert.throws(() => createPlaceIndex({ prefectures: [{ ...place, zoom }] }), /zoom/);
+  }
+  for (const fields of [{ name: ' ' }, { aliases: '长安' }, { aliases: [''] }, { aliases: ['长安', '长安'] }, { suffix: 1 }]) {
+    assert.throws(() => createPlaceIndex({ prefectures: [{ ...place, ...fields }] }), /places.json/);
+  }
+  for (const name of ['西安', '西安市', '长安']) {
+    const other = { name: '其他', aliases: [name], coord: [1, 2] };
+    assert.throws(() => createPlaceIndex({ prefectures: [place], localities: [other] }), /重复/);
+    assert.throws(() => createPlaceIndex({ prefectures: [place, { ...other, name, aliases: [] }] }), /重复/);
+  }
+});
+
 function buildWithGeo(geoJson) {
   const record = entry('church', '635-jingjiao-changan', {
     title: '景教传入长安', year: '635', description: '景教传入唐代中国。', category: '基督教在华',
@@ -165,6 +195,54 @@ function buildWithGeo(geoJson) {
 }
 
 const point = { mode: 'point', place: '长安', coord: [108.94, 34.26] };
+
+const placeIndex = createPlaceIndex({
+  prefectures: [{ name: '西安', aliases: ['长安'], coord: point.coord }, { name: '广州', coord: [113.26, 23.13] }],
+  countries: [{ name: '美国', coord: [-98, 39], zoom: 3 }],
+});
+
+function buildAt(location, geoJson) {
+  const record = entry('church', '635-jingjiao-changan', {
+    title: '景教传入长安', year: '635', description: '景教传入唐代中国。', category: '基督教在华', location,
+  });
+  return buildTimelineManifest({ siteMeta, placeIndex, entries: [{ ...record, geoJson }] });
+}
+
+test('location 生成单点，保留作者写的古名或行政全称，仅在词条指定缩放时设置镜头', () => {
+  const result = buildAt('长安');
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.manifest.events[0].geo, {
+    ...point, note: '坐标为近似示意。', sourceBasis: '依据事件记录地点「长安」按内置地名词典标注。',
+  });
+  const city = buildAt('广州市').manifest.events[0].geo;
+  assert.equal(city.place, '广州市');
+  assert.deepEqual(city.coord, [113.26, 23.13]);
+  assert.deepEqual(buildAt('美国').manifest.events[0].geo.camera, { center: [-98, 39], zoom: 3 });
+});
+
+test('留空的 location 和省略一样，不增加清单字段', () => {
+  const record = entry('church', '635-jingjiao-changan', {
+    title: '景教传入长安', year: '635', description: '景教传入唐代中国。', category: '基督教在华',
+  });
+  const original = buildTimelineManifest({ siteMeta, entries: [record] });
+  for (const line of ['location:', 'location: ', 'location: "  "']) {
+    const markdown = record.markdown.replace('\n---', `\n${line}\n---`);
+    assert.deepEqual(buildTimelineManifest({ siteMeta, placeIndex, entries: [{ ...record, markdown }] }), original);
+  }
+});
+
+test('geo.json 覆盖 location，但两者仍须各自通过校验', () => {
+  const override = JSON.stringify(point);
+  assert.deepEqual(buildAt('广州', override).manifest.events[0].geo, point);
+  for (const geo of [undefined, override]) {
+    assert.deepEqual(buildAt('长按', geo), {
+      ok: false, errors: ['church/635-jingjiao-changan: 未找到地点「长按」，请检查地名拼写或在 places.json 中补充该地点'],
+    });
+  }
+  assert.deepEqual(buildAt('长安', '{'), {
+    ok: false, errors: ['church/635-jingjiao-changan: geo.json 不是合法 JSON'],
+  });
+});
 
 test('point 的经纬度、注记、依据与镜头原样进入清单', () => {
   const geo = {
@@ -296,6 +374,17 @@ function runBuild(cwd) {
   return spawnSync(process.execPath, ['scripts/build.js'], { cwd, encoding: 'utf8' });
 }
 
+test('构建校验未被引用的词条，非法坐标也会阻止发布', t => {
+  const dir = buildFixture(t);
+  const file = join(dir, 'places.json');
+  const data = JSON.parse(readFileSync(file, 'utf8'));
+  data.localities.push({ name: '错位', coord: [0, 91] });
+  writeFileSync(file, JSON.stringify(data));
+  const result = runBuild(dir);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /places\.json.*错位.*坐标/);
+});
+
 test('构建汇总多个目录的 geo.json 错误并以非零状态退出', t => {
   const dir = buildFixture(t);
   writeFileSync(join(dir, 'content/church/635-jingjiao-changan/geo.json'), '{');
@@ -328,6 +417,21 @@ test('没有 assets/ 也能构建仓内 23 条事件，只有四个城市和马�
     ['church/1600-ricci-beijing', 'point', '北京'],
     ['church/1807-morrison-canton', 'route', undefined],
     ['china/1842-nanjing-treaty', 'point', '南京'],
+  ]);
+  const unlocated = events.filter(event => !Object.hasOwn(event, 'geo'));
+  assert.equal(unlocated.length, 18);
+  assert.ok(unlocated.every(event => Object.keys(event).length === 9));
+  assert.equal(existsSync(join(dir, 'dist/places.json')), false);
+  for (const { path, geo } of located) {
+    const place = geo.mode === 'route' ? '广州' : geo.place;
+    assert.ok(readFileSync(join(dir, path), 'utf8').includes(`\nlocation: ${place}\n`), path);
+    if (geo.mode === 'point') {
+      assert.equal(geo.sourceBasis, `依据事件记录地点「${place}」按内置地名词典标注。`);
+      assert.equal(existsSync(join(dir, path, '../geo.json')), false);
+    }
+  }
+  assert.deepEqual(located.filter(event => event.geo.mode === 'point').map(event => event.geo.coord), [
+    [108.94, 34.26], [116.41, 39.9], [116.41, 39.9], [118.8, 32.06],
   ]);
   const { waypoints, acts } = located.find(event => event.geo.mode === 'route').geo;
   assert.deepEqual(waypoints.map(({ name, kind }) => [name, kind]), [

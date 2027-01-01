@@ -162,7 +162,7 @@ test('底图路径裁掉极地并避开反经线横穿', () => {
 test('构建把世界底图、地图模块和视图开关复制进 dist', t => {
   const dir = mkdtempSync(join(tmpdir(), 'atlas-map-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const name of ['scripts', 'content', 'assets', 'index.html', 'timeline.css', 'timeline.js', 'atlas-map.css', 'atlas-map.js', 'atlas.css', 'atlas.js', 'article.js', 'site.js', 'view-switch.js', 'site.json']) {
+  for (const name of ['scripts', 'content', 'assets', 'index.html', 'timeline.css', 'timeline.js', 'atlas-map.css', 'atlas-map.js', 'atlas.css', 'atlas.js', 'article.js', 'site.js', 'view-switch.js', 'site.json', 'places.json']) {
     cpSync(join(root, name), join(dir, name), { recursive: true });
   }
   const result = spawnSync(process.execPath, ['scripts/build.js'], { cwd: dir, encoding: 'utf8' });
